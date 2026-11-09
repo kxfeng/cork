@@ -159,10 +159,10 @@ describe("createLocalSession", () => {
     expect(mgr.sessionKeyFor("local", meta.chatId)).toBe(key);
   });
 
-  it("records the session as started, so the next start resumes it", async () => {
+  it("does not record the session as started: cork delivers nothing to it, and resume goes by the transcript", async () => {
     const { mgr } = await makeManager();
     const { key } = mgr.createLocalSession({});
-    expect(savedMeta(key).claudeSessionStarted).toBe(true);
+    expect(savedMeta(key).claudeSessionStarted).toBe(false);
   });
 
   it("falls back to the default workspace and names itself after it", async () => {

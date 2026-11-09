@@ -64,11 +64,25 @@ describe("resolveResume", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("starts fresh when the session was never started (no resume)", async () => {
+  it("starts fresh, silently, when no message was ever delivered", async () => {
     manager = await makeManager();
+    stubTranscript(false);
+
+    const errors: string[] = [];
+    manager.on("error", (_key: string, msg: string) => errors.push(msg));
+
+    // A chat warmed on creation and stopped idle before anyone spoke in it.
     const m = meta({ claudeSessionStarted: false });
     expect(manager.resolveResume("k", m)).toBe(false);
     expect(m.sessionId).toBe("old-session-id"); // untouched
+    expect(errors).toEqual([]);
+  });
+
+  it("resumes a transcript even if no delivery was recorded", async () => {
+    manager = await makeManager();
+    stubTranscript(true);
+    // `--session-id` on an id whose transcript exists fails as "already in use".
+    expect(manager.resolveResume("k", meta({ claudeSessionStarted: false }))).toBe(true);
   });
 
   it("resumes when the transcript still exists", async () => {
@@ -107,5 +121,32 @@ describe("resolveResume", () => {
     expect(manager.resolveResume("k", m)).toBe(false);
     expect(m.sessionId).toBe("old-session-id");
     expect(errors).toEqual([]);
+  });
+});
+
+describe("claudeSessionStarted", () => {
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "cork-resume-"));
+    process.env.CORK_DIR = dir;
+    fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
+  });
+
+  afterEach(() => {
+    delete process.env.CORK_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("is set by the first delivered message, not by the pane coming up", async () => {
+    const mgr = (await makeManager()) as any;
+    const session = { key: "k", meta: meta({ claudeSessionStarted: false }), state: "connected" };
+    fs.mkdirSync(path.join(dir, "sessions", "k"), { recursive: true });
+
+    mgr.udsServer = { sendToChannel: () => false };
+    mgr.sendToChannel(session, { content: "hi" });
+    expect(session.meta.claudeSessionStarted).toBe(false);
+
+    mgr.udsServer = { sendToChannel: () => true };
+    mgr.sendToChannel(session, { content: "hi" });
+    expect(session.meta.claudeSessionStarted).toBe(true);
   });
 });

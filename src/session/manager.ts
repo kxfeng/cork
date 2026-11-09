@@ -2822,18 +2822,17 @@ export class SessionManager extends EventEmitter {
    * every message with no way to recover itself. When the transcript is
    * missing, start fresh under the same id instead: `--session-id` accepts an
    * id whose transcript does not exist (measured), and it is only an existing
-   * transcript that makes it "already in use". A chat session is told its
-   * context is gone. A local session is not — it has no chat to tell, and the
-   * common reason its transcript is missing is that nobody has written to it
-   * yet (Claude Code creates the file on the first message, while cork marks
-   * a local session started as soon as its pane runs).
+   * transcript that makes it "already in use". Claude Code writes the file
+   * only on the first message, so a missing one is news only when a message
+   * was delivered (`claudeSessionStarted`): a chat warmed and never spoken in
+   * has nothing to lose. A local session is never told — it has no chat.
    *
    * Returns true to resume, false to start a new session. Exists as its own
    * method so the decision can be unit-tested without spawning tmux.
    */
   resolveResume(key: string, meta: SessionMeta): boolean {
-    if (!meta.claudeSessionStarted) return false;
     if (fs.existsSync(transcriptPath(meta.workspace, meta.sessionId))) return true;
+    if (!meta.claudeSessionStarted) return false;
 
     logger.warn("resume transcript missing — starting fresh under the same id", {
       key,
@@ -3074,10 +3073,6 @@ export class SessionManager extends EventEmitter {
     // the dialog poller would type Enter into a prompt that has no dialog on it.
     if (isLocal(meta)) {
       session.state = "connected";
-      if (!meta.claudeSessionStarted) {
-        meta.claudeSessionStarted = true;
-        saveSession(key, meta);
-      }
       return;
     }
 
@@ -3197,12 +3192,6 @@ export class SessionManager extends EventEmitter {
 
     session.state = "connected";
 
-    // Mark Claude session as started so we use -r (resume) next time
-    if (!session.meta.claudeSessionStarted) {
-      session.meta.claudeSessionStarted = true;
-      saveSession(key, session.meta);
-    }
-
     logger.info("session connected", { key, queuedMessages: session.messageQueue.length });
 
     // Flush queued messages
@@ -3237,6 +3226,11 @@ export class SessionManager extends EventEmitter {
     });
 
     if (sent) {
+      // From here Claude Code has a transcript to lose; see resolveResume.
+      if (!session.meta.claudeSessionStarted) {
+        session.meta.claudeSessionStarted = true;
+        saveSession(session.key, session.meta);
+      }
       logger.debug("sent message to channel", {
         key: session.key,
         contentLen: msg.content.length,

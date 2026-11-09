@@ -255,7 +255,7 @@ tmux new-session -d -s "cork_{sessionKey}" -x 200 -y 50 \
    --dangerously-load-development-channels server:cork-channel"
 ```
 
-The choice between `--session-id` (new) and `-r` (resume) is driven by `claudeSessionStarted` on the session metadata, set to `true` only after the channel MCP first registers successfully (see §7.3). When the transcript file is missing — Claude Code reaped it after `cleanupPeriodDays`, or nothing was ever written to the session — cork starts fresh with `--session-id` under the same id (an id is only "already in use" while its transcript exists). A chat session is told its context is gone; a local one is not.
+The choice between `--session-id` (new) and `-r` (resume) is driven by the transcript file: cork resumes when it exists and otherwise starts fresh with `--session-id` under the same id (an id is only "already in use" while its transcript exists). Claude Code writes that file on the first message, so a missing one is news only when `claudeSessionStarted` says a message was delivered — then Claude Code reaped it after `cleanupPeriodDays`, and a chat session is told its context is gone. A chat warmed and never spoken in, or a local session, is not told.
 
 **Auto-answer interactive dialogs:**
 
@@ -569,7 +569,7 @@ Older installs have `config.jsonc`. The first load moves it: parsed leniently wi
 ```
 
 **Field notes:**
-- `claudeSessionStarted` — `false` until the channel MCP first registers successfully. Drives `--session-id` (false → start a new Claude session with this UUID) vs `-r` (true → resume).
+- `claudeSessionStarted` — `false` until cork first delivers a message to the session. Decides only whether a missing transcript is reported as cleaned up; resume itself goes by the transcript file.
 - `lastMessagePreview` — only the first non-empty line of the user's message, truncated to 50 chars. Avoids ugly multi-line snippets in `cork session list`.
 - `mentionRequired` — replaces the legacy `chat_setting_lark_*.json` files. Toggled by `/mention-on` / `/mention-off` in group chats.
 

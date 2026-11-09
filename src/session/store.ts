@@ -49,7 +49,8 @@ export interface SessionMeta {
   createdAt: string;
   lastActiveAt: string;
   lastMessagePreview: string;
-  // Whether Claude Code session was ever successfully started with this sessionId
+  // Whether a message was ever delivered to Claude Code under this sessionId,
+  // i.e. whether it has a transcript to resume
   claudeSessionStarted: boolean;
   // Chat settings (previously in separate chat_setting_ files)
   mentionRequired: boolean;
