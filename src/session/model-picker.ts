@@ -49,10 +49,15 @@ export interface PickerView {
 /**
  * The picker's own footer. The generic reader says a dialog is up; this says
  * the dialog is the model picker rather than something else that appeared
- * while cork was typing. Both halves are required: "Esc to cancel" alone
- * appears under every dialog claude draws.
+ * while cork was typing. Only the hint for `s` is matched — the one key cork
+ * presses here. The rest of the line is claude's to reword, and has been:
+ * "Enter to set as default" became "Enter to save" in 2.1.327, and the whole
+ * picker went unread.
  */
-export const PICKER_FOOTER = /Enter to set as default.*s to use this session only/;
+export const PICKER_FOOTER = /s to use this session only/;
+
+/** The picker's title, for closing one that could not be read. */
+export const PICKER_TITLE = /^Select model\b/;
 
 /**
  * The picker as it stands on screen, or null when the pane is not showing one.
@@ -67,14 +72,22 @@ export function parseModelPicker(pane: string, width: number): PickerView | null
   if (!d || !PICKER_FOOTER.test(d.footer) || d.selected === null) return null;
   if (d.options.length === 0) return null;
 
-  const rows: PickerRow[] = d.options.map((o, i) => {
-    const m = /^(\d+)\.\s+(.*)$/.exec(o.text);
-    const rest = m ? m[2] : o.text;
+  // Only numbered options are models. claude 2.1.327 ends the list with an
+  // unnumbered `▸ More models`, which unfolds more rows rather than picking
+  // one. Rows are indexed by their place among the options, so the numbered
+  // ones must come first; anything else is a layout cork does not know.
+  const numbered = d.options.filter((o) => /^\d+\./.test(o.text));
+  if (numbered.length === 0) return null;
+  if (d.options.slice(0, numbered.length).some((o) => !/^\d+\./.test(o.text))) return null;
+
+  const rows: PickerRow[] = numbered.map((o) => {
+    const m = /^(\d+)\.\s+(.*)$/.exec(o.text)!;
+    const rest = m[2];
     const split = rest.search(/\s{2,}/);
     const labelRaw = (split === -1 ? rest : rest.slice(0, split)).trim();
     const description = split === -1 ? "" : rest.slice(split).trim();
     return {
-      n: m ? Number(m[1]) : i + 1,
+      n: Number(m[1]),
       label: labelRaw.replace("✔", "").trim(),
       description,
       modelName: description.includes("·") ? description.split("·")[0].trim() : "",

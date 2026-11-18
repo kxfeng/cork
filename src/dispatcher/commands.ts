@@ -396,13 +396,13 @@ async function handleModel(
     // The picker would not open. The session still knows what it is on, and
     // saying that beats saying nothing.
     const current = sessionManager.currentModel(session.key);
-    await sendCmdReply(
-      channel,
-      message,
-      current
-        ? `🧠 This session is on ${current} — could not read the list (${list.reason})`
-        : `🧠 Could not read the model off the terminal — ${MODEL_HINT}`
-    );
+    let reply = current
+      ? `🧠 This session is on ${current} — could not read the list (${list.reason})`
+      : `🧠 Could not read the model off the terminal — ${MODEL_HINT}`;
+    if (list.screen) {
+      reply += `\n\nThe picker looked like this:\n\`\`\`\n${dialogExcerpt(list.screen)}\n\`\`\``;
+    }
+    await sendCmdReply(channel, message, reply);
     return { handled: true };
   }
 

@@ -29,6 +29,7 @@ import { readDialog, type Dialog } from "./dialog.js";
 import {
   parseModelPicker,
   PICKER_FOOTER,
+  PICKER_TITLE,
   chooseModelRow,
   switchConfirmYes,
   lastModelNotice,
@@ -1605,7 +1606,7 @@ export class SessionManager extends EventEmitter {
   async listModels(
     key: string,
     timing: { drawMs?: number; pollMs?: number } = {}
-  ): Promise<{ ok: true; rows: PickerRow[] } | { ok: false; reason: string }> {
+  ): Promise<{ ok: true; rows: PickerRow[] } | { ok: false; reason: string; screen?: string }> {
     const tmuxName = `${TMUX_PREFIX}${key}`;
     const width = this.paneWidth(tmuxName);
     if (width === null) return { ok: false, reason: "the session's terminal is not up" };
@@ -1613,7 +1614,7 @@ export class SessionManager extends EventEmitter {
     this.beginDriving(key);
     try {
       const opened = await this.openModelPicker(key, tmuxName, width, timing);
-      if (!opened.ok) return { ok: false, reason: opened.reason };
+      if (!opened.ok) return opened;
       try {
         execSync(corkTmux(`send-keys -t "${tmuxName}" Escape`), { stdio: "pipe" });
       } catch {
@@ -1638,7 +1639,7 @@ export class SessionManager extends EventEmitter {
     tmuxName: string,
     width: number,
     timing: { drawMs?: number; pollMs?: number }
-  ): Promise<{ ok: true; view: PickerView } | { ok: false; reason: string }> {
+  ): Promise<{ ok: true; view: PickerView } | { ok: false; reason: string; screen?: string }> {
     const pollMs = timing.pollMs ?? PICKER_POLL_MS;
     const opened = await this.sendSlashCommand(key, "/model");
     if (!opened.ok) {
@@ -1653,14 +1654,22 @@ export class SessionManager extends EventEmitter {
         // If it is on screen after all, unread, close it: left open, the Enter
         // of the next slash command lands on it and means "set as default",
         // which moves every new claude on the machine. Matched on the picker's
-        // own footer only, so Escape never reaches a prompt where, in vim
-        // NORMAL mode, it would interrupt the model.
-        if (PICKER_FOOTER.test(capturePaneSafe(tmuxName))) {
+        // title or its footer, never on "some dialog", so Escape never reaches
+        // a prompt where, in vim NORMAL mode, it would interrupt the model.
+        // Either one is enough: when claude rewords the picker, it is usually
+        // only one of them that moves.
+        const pane = capturePaneSafe(tmuxName);
+        const d = readDialog(pane, width);
+        const unread = PICKER_FOOTER.test(pane) || (d !== null && PICKER_TITLE.test(d.title));
+        if (unread) {
           try {
             execSync(corkTmux(`send-keys -t "${tmuxName}" Escape`), { stdio: "pipe" });
           } catch {
             // The pane is gone; nothing is left open then.
           }
+          // What it looked like goes back with the refusal, so a picker claude
+          // has redrawn shows up in the chat as it is, not as a bare failure.
+          return { ok: false, reason: "the model picker opened but cork could not read it", screen: pane };
         }
         return { ok: false, reason: "the model picker did not open" };
       }
@@ -1791,7 +1800,7 @@ export class SessionManager extends EventEmitter {
     const noticeBefore = lastModelNotice(capturePaneSafe(tmuxName))?.line ?? null;
 
     const opened = await this.openModelPicker(key, tmuxName, width, timing);
-    if (!opened.ok) return { ok: false, reason: opened.reason };
+    if (!opened.ok) return { ok: false, reason: opened.reason, screen: opened.screen };
     const view = opened.view;
 
     const choice = chooseModelRow(view.rows, requested);

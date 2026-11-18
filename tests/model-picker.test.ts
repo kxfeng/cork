@@ -34,6 +34,26 @@ ${rule("▔")}
    Enter to set as default · s to use this session only · Esc to cancel
 `;
 
+/** claude 2.1.327: a reworded footer, and an unnumbered row that is not a model. */
+const PICKER_2_1_327 = `
+${rule("▔")}
+  Select model
+  Your pick is the default for new sessions. For other models, use --model.
+
+    1.  Default (recommended)  Opus 5.5 · Best for everyday, complex tasks
+  ❯ 2.  Opus 5.5 ✔             For complex work and everyday tasks
+    3.  Fable 5.2              For your toughest challenges
+    4.  Sonnet 5.5             Most efficient for simpler tasks
+    5.  Haiku 5.5              Fastest for quick answers
+    ▸   More models
+
+  ◐ Medium effort (default)
+
+  Use /fast to turn on fast mode (Opus 5.5).
+
+  ←/→ to adjust · s to use this session only · Enter to save · Esc to cancel
+`;
+
 const CONFIRM = `
 ${rule("▔")}
    Switch model?
@@ -55,6 +75,20 @@ ${rule("─")}
 `;
 
 describe("reading the picker", () => {
+  it("reads claude 2.1.327's picker, leaving out the unnumbered More models row", () => {
+    const v = parseModelPicker(PICKER_2_1_327, W)!;
+    expect(v.rows.map((r) => r.label)).toEqual([
+      "Default (recommended)",
+      "Opus 5.5",
+      "Fable 5.2",
+      "Sonnet 5.5",
+      "Haiku 5.5",
+    ]);
+    expect(v.rows.map((r) => r.n)).toEqual([1, 2, 3, 4, 5]);
+    expect(v.cursor).toBe(1);
+    expect(v.rows[1].current).toBe(true);
+  });
+
   it("finds every row, the cursor and the current model", () => {
     const v = parseModelPicker(PICKER, W)!;
     expect(v.rows.map((r) => r.label)).toEqual([

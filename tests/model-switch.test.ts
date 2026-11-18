@@ -37,6 +37,8 @@ class FakePane {
   ignoreArrows = false;
   /** Close the picker on `s` without switching and without saying anything. */
   swallowsS = false;
+  /** The picker's key-hint line, as claude words it. */
+  footer = "Enter to set as default · s to use this session only · Esc to cancel";
 
   open(): void {
     this.phase = "picker";
@@ -103,7 +105,7 @@ class FakePane {
           return `  ${mark} ${i + 1}. ${label}${tick}   ${desc}`;
         })
         .join("\n");
-      return `${over}\n   Select model\n\n${body}\n\n   Enter to set as default · s to use this session only · Esc to cancel`;
+      return `${over}\n   Select model\n\n${body}\n\n   ${this.footer}`;
     }
     if (this.phase === "confirm") {
       return `${over}\n   Switch model?\n\n   This conversation is cached for the current model.\n\n   ❯ 1. Yes, switch\n     2. No, go back`;
@@ -316,5 +318,26 @@ describe("listing the models a session can reach", () => {
     mgr.sendSlashCommand = async () => ({ ok: true }); // never opens
     const r = await mgr.listModels("k", FAST);
     expect(r).toMatchObject({ ok: false, reason: "the model picker did not open" });
+  });
+
+  it("closes a picker it cannot read and hands back what it looked like", async () => {
+    // A claude release rewords the footer: the picker is up but unread. Left
+    // open, it would sit on the pane until someone closed it by hand, and the
+    // next slash command's Enter would land on it and set the default.
+    const mgr = await makeManager();
+    fake.footer = "←/→ to adjust · Enter to save · Esc to cancel";
+    const r = await mgr.listModels("k", FAST);
+    expect(r).toMatchObject({ ok: false, reason: "the model picker opened but cork could not read it" });
+    expect(r.screen).toMatch(/Select model/);
+    expect(fake.keys).toEqual(["Escape"]);
+    expect(fake.phase).toBe("idle");
+  });
+
+  it("reads the picker under claude 2.1.327's footer", async () => {
+    const mgr = await makeManager();
+    fake.footer = "←/→ to adjust · s to use this session only · Enter to save · Esc to cancel";
+    const r = await mgr.listModels("k", FAST);
+    expect(r.ok).toBe(true);
+    expect(r.rows).toHaveLength(5);
   });
 });
