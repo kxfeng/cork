@@ -63,3 +63,33 @@ describe("dialogNotices in session.json", () => {
     expect(w.dialogHooks).toBeUndefined();
   });
 });
+
+describe("cork session create, as the daemon takes it", () => {
+  it("writes dialogNotices into a session it prepares", async () => {
+    const { mgr } = await makeManager();
+    mgr.prepareSession({ channel: "lark", chatId: "oc_p", dialogNotices: false, chatName: "Review" });
+    const key = mgr.sessionKeyFor("lark", "oc_p");
+    expect(savedMeta(key)).toMatchObject({ dialogNotices: false, chatName: "Review", mentionRequired: true });
+    mgr.sessions.get(key)?.transcriptWatcher?.stop?.();
+    const t = mgr.sessions.get(key)?.startingTimer;
+    if (t) clearTimeout(t);
+  });
+
+  it("uses a given name instead of looking the chat up", async () => {
+    const { CorkDaemon } = await import("../src/daemon/daemon.js");
+    const daemon = Object.create(CorkDaemon.prototype) as any;
+    const prepared: any[] = [];
+    daemon.router = { sessionManager: { prepareSession: (o: unknown) => prepared.push(o) } };
+    daemon.fetchChatName = vi.fn(async () => "Looked Up");
+
+    daemon.handleCreateSession({ channel: "lark", chatId: "oc_n", chatName: "Given", dialogNotices: false });
+    await vi.waitFor(() => expect(prepared).toHaveLength(1));
+    expect(daemon.fetchChatName).not.toHaveBeenCalled();
+    expect(prepared[0]).toMatchObject({ chatName: "Given", dialogNotices: false, mentionRequired: undefined });
+
+    daemon.handleCreateSession({ channel: "lark", chatId: "oc_m" });
+    await vi.waitFor(() => expect(prepared).toHaveLength(2));
+    expect(daemon.fetchChatName).toHaveBeenCalledTimes(1);
+    expect(prepared[1]).toMatchObject({ chatName: "Looked Up" });
+  });
+});

@@ -234,8 +234,11 @@ export class CorkDaemon {
     }
     // The name is looked up before warming, not after: claude takes it as
     // `--name` at launch only. A lookup costs far less than claude's startup,
-    // and one that fails or hangs warms the session unnamed.
-    this.fetchChatName(channel, chatId).then((chatName) => {
+    // and one that fails or hangs warms the session unnamed. A name given with
+    // the command is used as is — the bot may not be in the chat yet to look.
+    const given = typeof args.chatName === "string" && args.chatName.trim() ? args.chatName.trim() : undefined;
+    const named = given ? Promise.resolve(given) : this.fetchChatName(channel, chatId);
+    named.then((chatName) => {
       this.router.sessionManager.prepareSession({
         channel,
         chatId,
@@ -245,6 +248,8 @@ export class CorkDaemon {
           typeof args.mentionRequired === "boolean"
             ? args.mentionRequired
             : undefined,
+        dialogNotices:
+          typeof args.dialogNotices === "boolean" ? args.dialogNotices : undefined,
         chatName,
       });
       logger.info("prepared session", { channel, chatId, chatName });

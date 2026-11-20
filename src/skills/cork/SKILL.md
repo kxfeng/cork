@@ -100,8 +100,11 @@ Rules that will otherwise bite:
 
 - `cork send --chat <id> --channel <ch> --text <text> [--at <open_id>]` — post
   into any chat, including one that was just created.
-- `cork session create --chat <id> --channel <ch>` — warm a Claude session for
-  a chat.
+- `cork session create --chat <id> --channel <ch> [--workspace <dir>]
+  [--chatName <name>] [--dialogNotices false] [--mentionRequired false]` — warm
+  a Claude session for a chat. Settings are named as in the session's
+  session.json; one not given keeps its default (a group needs an @mention,
+  dialogs are announced, the name is the chat's title).
 
 Both return immediately; the daemon does the work.
 

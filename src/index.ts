@@ -94,13 +94,26 @@ session
   .requiredOption("--chat <chatId>", "Chat id to create a session for")
   .option("--channel <channel>", "Channel the chat belongs to", "lark")
   .option("--workspace <path>", "Workspace dir (defaults to configured)")
+  .option("--chatName <name>", "Session name (skips looking the chat title up)")
+  .option("--dialogNotices <bool>", "false keeps claude's dialogs out of the chat")
+  .option("--mentionRequired <bool>", "false answers a group without an @mention (default true)")
   .action(async (opts) => {
-    const { sessionCreate } = await import("./commands/session.js");
-    sessionCreate({
-      channel: opts.channel,
-      chat: opts.chat,
-      workspace: opts.workspace,
-    });
+    const { sessionCreate, parseBool } = await import("./commands/session.js");
+    try {
+      sessionCreate({
+        channel: opts.channel,
+        chat: opts.chat,
+        workspace: opts.workspace,
+        chatName: opts.chatName,
+        dialogNotices:
+          opts.dialogNotices === undefined ? undefined : parseBool("dialogNotices", opts.dialogNotices),
+        mentionRequired:
+          opts.mentionRequired === undefined ? undefined : parseBool("mentionRequired", opts.mentionRequired),
+      });
+    } catch (err) {
+      console.error((err as Error).message);
+      process.exit(2);
+    }
   });
 
 program

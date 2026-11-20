@@ -73,9 +73,9 @@ export interface SessionMeta {
   /**
    * `false` keeps claude's dialogs (permission prompts, questions, pickers)
    * out of this chat: they are neither announced nor reported closed, and are
-   * answered from cork web. Absent means announced. Set by editing session.json
-   * while cork is stopped, or before a restart — a running daemon writes the
-   * file back from memory.
+   * answered from cork web. Absent means announced. Set with
+   * `cork session create --dialogNotices false`, or by editing session.json and
+   * restarting cork — a running daemon writes the file back from memory.
    */
   dialogNotices?: boolean;
   /**

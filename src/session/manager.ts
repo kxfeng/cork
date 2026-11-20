@@ -2750,6 +2750,7 @@ export class SessionManager extends EventEmitter {
     threadId?: string;
     workspace?: string;
     mentionRequired?: boolean;
+    dialogNotices?: boolean;
     chatName?: string;
   }): void {
     const { channel, chatId, threadId } = opts;
@@ -2788,9 +2789,14 @@ export class SessionManager extends EventEmitter {
     if (opts.chatName) session.meta.chatName = opts.chatName;
 
     // Reconcile the mention flag whether the session is new or pre-existing —
-    // the new-chat flow wants the group to answer without an @mention.
+    // the new-chat flow asks for no @mention; anything else gets the default.
     if (opts.mentionRequired !== undefined) {
       session.meta.mentionRequired = opts.mentionRequired;
+    }
+    // Read when the pane starts (the dialog watcher is built then), so a
+    // change to a session already up takes effect at its next start.
+    if (opts.dialogNotices !== undefined) {
+      session.meta.dialogNotices = opts.dialogNotices;
     }
     saveSession(key, session.meta);
 

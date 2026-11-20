@@ -6,8 +6,9 @@ import path from "node:path";
 /**
  * `cork session create` is what the new-chat command runs to create and warm a
  * session for a freshly created group. It must enqueue a command the daemon
- * will accept, with mentionRequired pinned false so the group answers without
- * an @mention.
+ * will accept. Settings ride along under their session.json names, and only
+ * when given: new-chat passes `--mentionRequired false` itself, so a session
+ * created any other way gets the default (an @mention required).
  *
  * The spool is ~/.cork/spool, deliberately not ~/.cork/commands — that name
  * belongs to the user's own slash commands, and the spool deletes files it does
@@ -27,22 +28,48 @@ afterEach(() => {
 });
 
 describe("cork session create", () => {
-  it("enqueues a create_session command with mentionRequired false", async () => {
+  async function created(opts: Record<string, unknown>) {
     vi.resetModules();
     const { sessionCreate } = await import("../src/commands/session.js");
     vi.spyOn(console, "log").mockImplementation(() => undefined as never);
-
-    sessionCreate({ channel: "lark", chat: "oc_z" });
-
+    sessionCreate({ channel: "lark", chat: "oc_z", ...opts } as never);
     const files = fs.readdirSync(path.join(dir, "spool"));
     expect(files).toHaveLength(1);
-    const body = JSON.parse(
-      fs.readFileSync(path.join(dir, "spool", files[0]), "utf8")
-    );
-    expect(body).toEqual({
+    return JSON.parse(fs.readFileSync(path.join(dir, "spool", files[0]), "utf8"));
+  }
+
+  it("leaves every setting to the daemon when none is given", async () => {
+    expect(await created({})).toEqual({
       cmd: "create_session",
-      args: { channel: "lark", chatId: "oc_z", mentionRequired: false },
+      args: { channel: "lark", chatId: "oc_z" },
     });
+  });
+
+  it("passes settings on under their session.json names", async () => {
+    expect(
+      await created({ chatName: "Review", dialogNotices: false, mentionRequired: false })
+    ).toEqual({
+      cmd: "create_session",
+      args: {
+        channel: "lark",
+        chatId: "oc_z",
+        chatName: "Review",
+        dialogNotices: false,
+        mentionRequired: false,
+      },
+    });
+  });
+
+  it("passes nothing it does not know", async () => {
+    const body = await created({ sessionId: "x", chatName: "R" });
+    expect(body.args).toEqual({ channel: "lark", chatId: "oc_z", chatName: "R" });
+  });
+
+  it("takes exactly true or false for a boolean", async () => {
+    const { parseBool } = await import("../src/commands/session.js");
+    expect(parseBool("dialogNotices", "false")).toBe(false);
+    expect(parseBool("dialogNotices", "true")).toBe(true);
+    expect(() => parseBool("dialogNotices", "no")).toThrow(/true or false/);
   });
 });
 

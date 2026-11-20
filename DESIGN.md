@@ -373,6 +373,28 @@ cork session list
 
 Lists all sessions with chat name, workspace, Claude session ID, context usage, last active time, last message preview, and the `tmux attach -t cork_{sessionId}` command to view the live Claude Code interface. Ordered by chat name (the web view orders by recency instead — see `sortSessionsForDisplay`).
 
+### 4.5a `cork session create`
+
+```bash
+cork session create --chat <id> [--channel lark] [--workspace <dir>] \
+  [--chatName <name>] [--dialogNotices false] [--mentionRequired false]
+```
+
+Creates and warms a session for a chat before anyone speaks in it — what the
+`/new-chat` command runs for a group it just made, and how a chat is set up for
+a role (a relay, say) ahead of its first message. Fire-and-forget: it enqueues a
+`create_session` command on the spool and the daemon does the work.
+
+Settings are named exactly as in `session.json`, with no renaming in between,
+and only the ones cork or a skill sets are accepted; anything else is an unknown
+option, so a stray `--sessionId` never reaches the record. A setting not given
+keeps the default for a new session and leaves an existing one as it is: a
+group needs an @mention, dialogs are announced, and the name is the chat's title
+looked up as the bot. `--chatName` skips that lookup — the only way to name a
+session for a chat the bot is not in yet, since claude takes its name at launch
+only. `/new-chat` passes `--mentionRequired false`: a group made for one task
+answers without an @mention.
+
 ### 4.6 `cork migrate-sessions`
 
 ```bash
@@ -392,6 +414,20 @@ pnpm run link    # Build (tsc) + npm link, install globally
 ```
 
 Used during development to rebuild and re-install the `cork` CLI without restarting any running daemon. Restart cork manually after linking if you want changes to take effect: `cork stop && cork start`.
+
+### 4.8 Optional Lark events
+
+Cork runs fine with none of these subscribed. Each unlocks one feature, and
+skipping it costs **only that feature** — no message is ever dropped, delayed, or
+failed because one is missing.
+
+Subscribe to them for your bot app in the [Lark developer console](https://open.feishu.cn/app),
+then `cork restart` so the daemon registers the new handlers.
+
+| Feature | Enable | Where | If you skip it |
+| ------- | ------ | ----- | -------------- |
+| Free the session when a chat is disbanded | event `im.chat.disbanded_v1` | Events & callbacks | The chat's Claude process and tmux pane stay alive until the next `cork restart`, and the chat keeps appearing in `cork session list` |
+| Same, when the bot is removed from a chat that survives | event `im.chat.member.bot.deleted_v1` | Events & callbacks | Same |
 
 ## 5. Chat Commands
 
@@ -573,7 +609,7 @@ Older installs have `config.jsonc`. The first load moves it: parsed leniently wi
 - `claudeSessionStarted` — `false` until cork first delivers a message to the session. Decides only whether a missing transcript is reported as cleaned up; resume itself goes by the transcript file.
 - `lastMessagePreview` — only the first non-empty line of the user's message, truncated to 50 chars. Avoids ugly multi-line snippets in `cork session list`.
 - `mentionRequired` — replaces the legacy `chat_setting_lark_*.json` files. Toggled by `/mention-on` / `/mention-off` in group chats.
-- `dialogNotices` — `false` keeps claude's dialogs out of the chat: the watcher neither announces a dialog nor reports it closed, and it is answered from cork web. For a chat shared with other bots, where a prompt is nobody's to answer. Absent means announced. There is no command for it: edit `session.json` and restart cork — a running daemon writes the file back from memory.
+- `dialogNotices` — `false` keeps claude's dialogs out of the chat: the watcher neither announces a dialog nor reports it closed, and it is answered from cork web. For a chat shared with other bots, where a prompt is nobody's to answer. Absent means announced. Set at creation with `cork session create --dialogNotices false` (§4.5a); for an existing session, edit `session.json` and restart cork — a running daemon writes the file back from memory.
 
 ### 7.4 mcp-config.json
 
