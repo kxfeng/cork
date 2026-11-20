@@ -180,7 +180,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         `Send a reply message back to the ${platform} chat. ` +
         "The reply text supports Markdown. To include an image, reference a " +
         "local file inline as `![](/abs/path.png)` and it is uploaded and shown " +
-        "at that spot. To attach other files, pass their paths in `files`.",
+        "at that spot. To attach other files, pass their paths in `files`. " +
+        "Returns the sent message's id (`sent (message_id: …)`), or `send error` " +
+        "if it did not go out.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -266,6 +268,16 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }));
 
+
+/**
+ * How long a reply may take to go out. Long enough for uploading a few images
+ * and files; past it the outcome is unknown and is reported as a failure.
+ */
+const REPLY_TIMEOUT_MS = 120_000;
+
+function sendError() {
+  return { content: [{ type: "text" as const, text: "send error" }], isError: true };
+}
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   if (req.params.name === "reply") {
     const { text, files, replyToMessageId, at } = req.params.arguments as {
@@ -286,28 +298,32 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       at: atIds.length,
       udsConnected: udsClient.connected,
     });
+    // Waits for the daemon to say whether the message went out, so the model
+    // learns of a failure and gets the id of what it sent — something to quote
+    // with replyToMessageId later. Any failure is just "send error": what went
+    // wrong is in cork's log, and the model can only retry or move on.
     try {
-      udsClient.send({
-        type: "reply",
-        corkSessionKey: sessionKey!,
-        content: text,
-        ...(files?.length ? { files } : {}),
-        ...(replyToMessageId ? { replyToMessageId } : {}),
-        ...(atIds.length ? { at: atIds } : {}),
-      });
-      log("reply_sent_to_uds");
-      return { content: [{ type: "text" as const, text: "sent" }] };
+      const res = await udsClient.request(
+        {
+          type: "reply",
+          corkSessionKey: sessionKey!,
+          content: text,
+          ...(files?.length ? { files } : {}),
+          ...(replyToMessageId ? { replyToMessageId } : {}),
+          ...(atIds.length ? { at: atIds } : {}),
+        },
+        REPLY_TIMEOUT_MS
+      );
+      const ok = res.ok === true;
+      log("reply_answered", { ok });
+      if (!ok) return sendError();
+      const id = typeof res.messageId === "string" && res.messageId ? res.messageId : "";
+      return {
+        content: [{ type: "text" as const, text: id ? `sent (message_id: ${id})` : "sent" }],
+      };
     } catch (err) {
       log("reply_send_failed", { err: (err as Error).message });
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `failed to send: ${(err as Error).message}`,
-          },
-        ],
-        isError: true,
-      };
+      return sendError();
     }
   }
   if (req.params.name === "cork") {

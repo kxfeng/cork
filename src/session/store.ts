@@ -71,6 +71,14 @@ export interface SessionMeta {
    */
   keepAlive?: boolean;
   /**
+   * `false` keeps claude's dialogs (permission prompts, questions, pickers)
+   * out of this chat: they are neither announced nor reported closed, and are
+   * answered from cork web. Absent means announced. Set by editing session.json
+   * while cork is stopped, or before a restart — a running daemon writes the
+   * file back from memory.
+   */
+  dialogNotices?: boolean;
+  /**
    * A local session only: its name was typed by someone, at creation or in a
    * rename, rather than taken from the workspace's directory. Only such a name
    * is given to claude as `--name`.

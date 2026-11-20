@@ -3111,7 +3111,10 @@ export class SessionManager extends EventEmitter {
       sessionKey: key,
       inject: (text, senderId) =>
         this.dispatchSystemMessage(key, meta.chatId, text, senderId),
-      dialog: {
+      // `dialogNotices: false` in session.json: this chat is not told about
+      // dialogs at all — one shared with other bots, where a prompt is nobody's
+      // to answer there. Handled from cork web instead.
+      dialog: meta.dialogNotices === false ? undefined : {
         // Null while the session is still starting: cork answers claude's own
         // startup dialogs itself (trust, dev-channel, resume), and reporting
         // those would be telling the user about something already handled.

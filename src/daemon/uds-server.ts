@@ -29,6 +29,11 @@ export interface ReplyMessage extends UdsMessage {
   /** Open ids to @mention at the head of the reply, chosen by the model. A
    * lone string comes from a bridge that predates lists. */
   at?: string | string[];
+  /**
+   * Set when the tool call waits for the outcome. The daemon answers with a
+   * CommandResultMessage carrying it: whether the message went out, and its id.
+   */
+  requestId?: string;
 }
 
 /**
@@ -48,6 +53,8 @@ export interface CommandResultMessage extends UdsMessage {
   requestId: string;
   ok: boolean;
   text: string;
+  /** For a reply: the id of the message that went out, when there was one. */
+  messageId?: string;
 }
 
 interface ChannelConnection {

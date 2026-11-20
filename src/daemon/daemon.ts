@@ -311,9 +311,23 @@ export class CorkDaemon {
 
   private handleReply(msg: ReplyMessage): void {
     const sessionKey = msg.corkSessionKey;
+    // The tool call waits on this. A failure is only ever "send error": the
+    // channel's own error (codes, request ids) is for the log, not the model,
+    // which can do nothing with it but repeat it to the chat.
+    const answer = (ok: boolean, messageId?: string): void => {
+      if (!msg.requestId) return;
+      this.udsServer.sendToChannel(sessionKey, {
+        type: "command-result",
+        requestId: msg.requestId,
+        ok,
+        text: ok ? "sent" : "send error",
+        ...(messageId ? { messageId } : {}),
+      });
+    };
     const session = this.router.sessionManager.getSessionByKey(sessionKey);
     if (!session) {
       logger.warn("reply for unknown session", { sessionKey });
+      answer(false);
       return;
     }
 
@@ -326,6 +340,7 @@ export class CorkDaemon {
       // Nothing can be unacked without a channel to call — the acks stay
       // queued for the timeout sweep.
       logger.error("no channel found for reply", { sessionKey });
+      answer(false);
       return;
     }
 
@@ -338,6 +353,7 @@ export class CorkDaemon {
       // still counts as answering, so the acks come off. Not logged: it is a
       // normal outcome, and one the model is told to reach for.
       this.clearAcks(sessionKey, chatId, channel);
+      answer(true);
       return;
     }
 
@@ -365,14 +381,19 @@ export class CorkDaemon {
           ? { atUserIds: Array.isArray(msg.at) ? msg.at : [msg.at] }
           : {}),
       })
-      .then(() => {
+      .then((res) => {
         // Everything acked so far, not just the oldest one: see
         // takePendingReactions for why a reply cannot name the message it
         // answers, and why speaking at all settles the whole backlog.
         this.clearAcks(sessionKey, chatId, channel);
+        // No id back means nothing went out: the text was empty and every
+        // attachment failed, each already logged by the channel.
+        if (!res?.messageId) logger.error("reply sent nothing", { sessionKey, channel: channel.name });
+        answer(!!res?.messageId, res?.messageId);
       })
       .catch((err) => {
         logger.error("failed to send reply", { sessionKey, channel: channel.name, err });
+        answer(false);
       });
   }
 

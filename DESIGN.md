@@ -436,10 +436,11 @@ Commands sent in chat (private or group). Handled before routing to Claude Code.
 ### 6.2 Outbound Pipeline (Channel MCP → Cork → Lark)
 
 1. Claude Code generates complete reply, calls channel MCP's `reply` tool with full text
-2. Channel MCP sends reply via UDS to cork daemon
+2. Channel MCP sends reply via UDS to cork daemon, as a request it waits on
 3. Cork formats reply as Lark `post` rich text message
 4. Cork sends to Lark API
 5. After successful send, Cork pops the oldest entry from `session.pendingReactions` (FIFO) and removes that ack reaction. This guarantees the emoji stays visible until the user actually sees Claude's reply, instead of disappearing the moment Cork dispatches.
+6. Cork answers the request, and the tool call returns `sent (message_id: …)` — the id is something the model can quote later with `replyToMessageId` — or `send error`. A failure is never more specific than that: the channel's own error (codes, log ids) goes to cork's log, since the model could only repeat it to the chat. A reply that produced no message (empty text, every attachment failed) is a failure; an empty reply with no files is chosen silence and answers `sent`. The wait is bounded at 120 s, past which the outcome is unknown and reported as `send error`.
 
 Note: MCP tool calls are request-response, not streaming. Lark users see ack emoji during processing, then the complete reply appears at once.
 
@@ -572,6 +573,7 @@ Older installs have `config.jsonc`. The first load moves it: parsed leniently wi
 - `claudeSessionStarted` — `false` until cork first delivers a message to the session. Decides only whether a missing transcript is reported as cleaned up; resume itself goes by the transcript file.
 - `lastMessagePreview` — only the first non-empty line of the user's message, truncated to 50 chars. Avoids ugly multi-line snippets in `cork session list`.
 - `mentionRequired` — replaces the legacy `chat_setting_lark_*.json` files. Toggled by `/mention-on` / `/mention-off` in group chats.
+- `dialogNotices` — `false` keeps claude's dialogs out of the chat: the watcher neither announces a dialog nor reports it closed, and it is answered from cork web. For a chat shared with other bots, where a prompt is nobody's to answer. Absent means announced. There is no command for it: edit `session.json` and restart cork — a running daemon writes the file back from memory.
 
 ### 7.4 mcp-config.json
 
