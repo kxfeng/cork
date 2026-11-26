@@ -175,7 +175,8 @@ answers in it through the reply tool's `chatId`.
   linked away under it), and both ends are on the same channel. Rules in
   `src/session/links.ts`, checked by the CLI against the records on disk and
   again by the daemon — which also asks the channel whether a chat it has no
-  record of is a direct message, since the id does not say.
+  record of is a direct message, since the id does not say, and refuses the
+  link when the channel cannot tell.
 - **Delivery**: a message from a linked chat updates the chat's own record
   (activity, preview, name) and is delivered to the target, which is woken if
   stopped. Its tag carries the source `chatId` and `chatName`. The ack emoji is

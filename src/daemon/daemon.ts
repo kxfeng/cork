@@ -217,10 +217,18 @@ export class CorkDaemon {
     if (cmd === "link_chat") {
       // A chat cork has no record of could be a direct message — its id does
       // not say — so the channel is asked before one is linked.
+      // Refused when the channel cannot say: a direct message linked away
+      // would leave the owner nowhere to talk to the session handling it.
       const known = mgr.sessionKeyFor(channel, chatId);
       const adapter = this.channels.find((c) => c.name === channel);
-      const type = known ? undefined : await adapter?.chatType?.(chatId).catch(() => undefined);
-      res = mgr.link(channel, chatId, to, type ?? "group");
+      const type = known
+        ? "group"
+        : adapter?.chatType
+          ? await adapter.chatType(chatId).catch(() => undefined)
+          : "group";
+      res = type
+        ? mgr.link(channel, chatId, to, type)
+        : { ok: false as const, error: `could not tell whether ${chatId} is a direct message; try again` };
     } else {
       res = mgr.unlink(channel, chatId);
     }
