@@ -48,6 +48,7 @@ Then `@‑mention` your bot in Lark and it replies with whatever Claude says bac
 | `cork start` / `stop` / `restart` | Run the daemon under the platform service manager (`--foreground` for debugging) |
 | `cork status` | Daemon state and session count |
 | `cork session list` | Sessions: chat, workspace, Claude context, `tmux attach` command |
+| `cork link` / `unlink` | Let one session answer another chat too, or give that chat its own session back |
 
 ### In‑chat slash commands
 

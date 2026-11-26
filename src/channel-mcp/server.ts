@@ -133,6 +133,13 @@ const mcp = new Server(
       "more: a group can hold other bots, one of which may be answering you " +
       "automatically, and two correspondents who each reply to everything " +
       "never stop.\n\n" +
+      // Linked chats (see links.ts) send their messages here too; the cork
+      // skill has the rest. This much is said up front because a session that
+      // never loads that skill still gets such messages.
+      "A message's `chatId` and `chatName` say which chat it is from: chats " +
+      "linked to this session send their messages here too. Answer each in " +
+      "its own chat (the reply tool's `chatId`), and do not carry what was " +
+      "said in one chat into another.\n\n" +
       // A guest can talk the model into anything the owner could, because the
       // session runs with permissions bypassed and cork only gates its own
       // commands. This does not close that — the model is the one being
@@ -207,6 +214,16 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               "message after the text. Use this for documents and other " +
               "non-image files; images are better inlined via `![](path)`.",
           },
+          chatId: {
+            type: "string",
+            description:
+              "The chat to send to, copied from the `chatId` of a `<channel>` " +
+              "tag. Leave it out to answer in this session's own chat. Messages " +
+              "from other chats reach you when those chats are linked to this " +
+              "session; to answer one of them, pass its `chatId` — only this " +
+              "session's own chat and chats linked to it are accepted. With " +
+              "`replyToMessageId`, the quoted message must be in this same chat.",
+          },
           replyToMessageId: {
             type: "string",
             description:
@@ -280,9 +297,10 @@ function sendError() {
 }
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   if (req.params.name === "reply") {
-    const { text, files, replyToMessageId, at } = req.params.arguments as {
+    const { text, files, chatId, replyToMessageId, at } = req.params.arguments as {
       text: string;
       files?: string[];
+      chatId?: string;
       replyToMessageId?: string;
       // A bare string is what the tool took before it took several.
       at?: string | string[];
@@ -309,6 +327,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
           corkSessionKey: sessionKey!,
           content: text,
           ...(files?.length ? { files } : {}),
+          ...(typeof chatId === "string" && chatId ? { chatId } : {}),
           ...(replyToMessageId ? { replyToMessageId } : {}),
           ...(atIds.length ? { at: atIds } : {}),
         },

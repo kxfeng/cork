@@ -1,5 +1,6 @@
 import { enqueueCommand } from "../daemon/command-spool.js";
 import { listSessions } from "../session/store.js";
+import { chatRecord, linkedInto } from "../session/links.js";
 import type { SessionMeta } from "../session/store.js";
 import { TMUX_PREFIX, tmuxAttachHint } from "../session/tmux.js";
 import { readLatestUsage, formatModelContext } from "../session/transcript.js";
@@ -51,6 +52,7 @@ export async function sessionList(): Promise<void> {
     return;
   }
 
+  const byKey = new Map(sessions.map((s) => [s.key, s.meta]));
   for (const { key, meta } of sessions) {
     const typeLabel = meta.chatType === "group" ? "Group" : "P2P";
     // Without this a thread is indistinguishable from its parent chat: both
@@ -61,6 +63,19 @@ export async function sessionList(): Promise<void> {
     // Labels padded to a common 15-char column so the colons line up.
     console.log(`[${key}]`);
     console.log(`  Chat:           ${name} (${label})`);
+    if (meta.linkTo) {
+      // Nothing else of a linked chat's record is in use: no Claude runs for it.
+      const to = byKey.get(meta.linkTo);
+      console.log(`  Chat id:        ${meta.chatId}`);
+      console.log(`  Linked to:      ${meta.linkTo}${to ? ` (${displayName(to)})` : " (missing)"}`);
+      console.log(`  Last active:    ${meta.lastActiveAt}`);
+      console.log();
+      continue;
+    }
+    const linked = linkedInto(sessions, key);
+    if (linked.length) {
+      console.log(`  Linked chats:   ${linked.map((r) => `${displayName(r.meta)} (${r.meta.chatId})`).join(", ")}`);
+    }
     console.log(`  Workspace:      ${meta.workspace}`);
     console.log(`  Claude session: ${meta.sessionId}`);
     console.log(`  Claude context: ${formatModelContext(usage)}`);
@@ -117,6 +132,12 @@ export function parseBool(name: string, v: string): boolean {
  * durable work — see command-spool.ts).
  */
 export function sessionCreate(opts: SessionCreateOpts): void {
+  // A linked chat's messages go to another session; giving it one of its own
+  // is what `cork unlink` is for, and doing it here would leave a session
+  // nothing reaches.
+  if (chatRecord(listSessions(), opts.channel, opts.chat)?.meta.linkTo) {
+    throw new Error(`${opts.chat} is linked to another session; use \`cork unlink --chat ${opts.chat}\``);
+  }
   const settings: CreateSettings = {};
   for (const name of Object.keys(CREATE_SETTINGS) as (keyof CreateSettings)[]) {
     if (opts[name] !== undefined) (settings as Record<string, unknown>)[name] = opts[name];

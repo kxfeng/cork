@@ -1,6 +1,6 @@
 ---
 name: cork
-description: How cork's user-defined slash commands work — one executable per command under ~/.cork/commands, run by the daemon before a message ever reaches the model. Use when asked to add, change, list or debug a cork command (e.g. "add a /deploy command", "what commands do I have", "/foo isn't working"), or when a message starting with a slash was expected to be handled and reached you instead.
+description: How cork's user-defined slash commands work — one executable per command under ~/.cork/commands, run by the daemon before a message ever reaches the model — and how one session answers several chats by linking them to it (cork link / cork unlink). Use when asked to add, change, list or debug a cork command (e.g. "add a /deploy command", "what commands do I have", "/foo isn't working"), when a message starting with a slash was expected to be handled and reached you instead, when asked to take over, hand off or split off a chat, or when messages from more than one chat reach you.
 ---
 
 # Cork commands
@@ -107,6 +107,46 @@ Rules that will otherwise bite:
   dialogs are announced, the name is the chat's title).
 
 Both return immediately; the daemon does the work.
+
+## Chats linked to a session
+
+A chat can be **linked** to another chat's session: its messages then go to
+that session, and the chat runs no Claude of its own. One session can so answer
+several chats. Its settings (whether an @mention is needed, who may talk) still
+come from the chat itself, and so does `role`: an owner is an owner anywhere.
+
+- Each message's `chatId` / `chatName` say which chat it came from. Answer it
+  there: pass that `chatId` to the reply tool (leave it out for your own chat).
+  A quote (`replyToMessageId`) must be in the chat you name.
+- Keep chats apart: what was said in one chat — your own included — is not
+  repeated in another unless the owner asks for it.
+- In a linked chat no slash command runs, not even an owner's; it reaches you as
+  text. If the owner asks there to handle the chat separately, that is
+  `cork unlink`.
+- Change a link only when the owner asks or agrees.
+- When a chat has just been linked to you, read its recent history first to
+  learn the background, and by default say nothing in it.
+- A message another agent sends you with SendMessage is not a message in any
+  chat: act on what it says — background to note, or something to do in a chat
+  you choose — and do not post in a chat just to acknowledge it.
+
+```
+cork link --chat <chat id> --to <session id> [--channel lark]
+cork unlink --chat <chat id> [--channel lark]
+```
+
+- `--chat` is the chat's id on the channel (`oc_…` on Lark); it need not have a
+  session, and the bot need not be in it yet.
+- `--to` is a cork session id from `cork session list` — your own is
+  `$CORK_SESSION_KEY`. One level only: a linked chat cannot be a target, a chat
+  others are linked to cannot be linked, a direct message is never linked, and
+  both ends are on the same channel.
+- `cork unlink` gives the chat its own session again — the one it had before, if
+  any — and starts it. Hand it any background the chat's history does not show
+  with SendMessage once it is up.
+- Both print the result and exit non-zero with the reason when refused.
+  `cork session list` shows `Linked to:` on a linked chat and `Linked chats:` on
+  the session they go to.
 
 ## Listing what exists
 

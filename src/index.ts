@@ -117,6 +117,27 @@ session
   });
 
 program
+  .command("link")
+  .description("Send a chat's messages to another chat's session")
+  .requiredOption("--chat <chatId>", "Chat whose messages to send elsewhere (it may have no session yet)")
+  .requiredOption("--to <sessionId>", "Session to send them to: an id from `cork session list`, e.g. $CORK_SESSION_KEY")
+  .option("--channel <channel>", "Channel the chat belongs to", "lark")
+  .action(async (opts) => {
+    const { linkCommand } = await import("./commands/link.js");
+    process.exit(await linkCommand({ channel: opts.channel, chat: opts.chat, to: opts.to }));
+  });
+
+program
+  .command("unlink")
+  .description("Give a linked chat its own session again (the one it had, if any)")
+  .requiredOption("--chat <chatId>", "Linked chat")
+  .option("--channel <channel>", "Channel the chat belongs to", "lark")
+  .action(async (opts) => {
+    const { unlinkCommand } = await import("./commands/link.js");
+    process.exit(await unlinkCommand({ channel: opts.channel, chat: opts.chat }));
+  });
+
+program
   .command("send")
   .description("Send a message to a chat as the bot (optionally @mentioning)")
   .requiredOption("--chat <chatId>", "Chat id to send to")

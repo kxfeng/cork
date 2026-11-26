@@ -72,7 +72,7 @@ export class CorkDaemon {
 
     // Handle replies from Claude via UDS → forward to Lark
     this.udsServer.on("reply", (msg: ReplyMessage) => {
-      this.handleReply(msg);
+      this.handleReply(msg).catch((err) => logger.error("reply handling failed", { err }));
     });
 
     // Commands the model issues through the channel MCP's `cork` tool. Each is
@@ -187,9 +187,39 @@ export class CorkDaemon {
       case "clear_acks":
         this.handleClearAcks(command.args);
         break;
+      case "link_chat":
+      case "unlink_chat":
+        this.handleLink(command.cmd, command.args);
+        break;
       default:
         logger.warn("unknown spool command", { cmd: command.cmd });
     }
+  }
+
+  /**
+   * `cork link` / `cork unlink`. The CLI checked the same rules against the
+   * records on disk and waits for the record to change, so a refusal here —
+   * something changed in between — shows there as the change never landing.
+   */
+  private handleLink(cmd: string, args: Record<string, unknown>): void {
+    const channel = typeof args.channel === "string" ? args.channel : "lark";
+    const chatId = typeof args.chatId === "string" ? args.chatId : "";
+    const to = typeof args.to === "string" ? args.to : "";
+    if (!chatId || (cmd === "link_chat" && !to)) {
+      logger.warn("link command missing arguments", { cmd, args });
+      return;
+    }
+    const mgr = this.router.sessionManager;
+    const res = cmd === "link_chat" ? mgr.link(channel, chatId, to) : mgr.unlink(channel, chatId);
+    if (!res.ok) {
+      logger.warn("link command refused", { cmd, chatId, to, error: res.error });
+      return;
+    }
+    // A chat linked before anyone spoke in it has only its id for a name, and
+    // the name is what tells the session which chat a message came from.
+    this.fetchChatName(channel, chatId).then((name) => {
+      if (name) mgr.setChatName(channel, chatId, name);
+    });
   }
 
   /**
@@ -307,14 +337,14 @@ export class CorkDaemon {
       sessionKey
     )) {
       channel
-        .removeReaction(chatId, pending.messageId, pending.reactionId)
+        .removeReaction(pending.chatId ?? chatId, pending.messageId, pending.reactionId)
         .catch((err) => {
           logger.debug("failed to remove ack reaction", { err });
         });
     }
   }
 
-  private handleReply(msg: ReplyMessage): void {
+  private async handleReply(msg: ReplyMessage): Promise<void> {
     const sessionKey = msg.corkSessionKey;
     // The tool call waits on this. A failure is only ever "send error": the
     // channel's own error (codes, request ids) is for the log, not the model,
@@ -336,7 +366,7 @@ export class CorkDaemon {
       return;
     }
 
-    const chatId = session.meta.chatId;
+    const ownChat = session.meta.chatId;
     const content = msg.content;
 
     // Find the channel to send through
@@ -357,12 +387,24 @@ export class CorkDaemon {
       // read a message meant for someone else, or let an exchange end. That
       // still counts as answering, so the acks come off. Not logged: it is a
       // normal outcome, and one the model is told to reach for.
-      this.clearAcks(sessionKey, chatId, channel);
+      this.clearAcks(sessionKey, ownChat, channel);
       answer(true);
       return;
     }
 
-    const replyOpts = this.replyTarget(session, msg.replyToMessageId);
+    const chatId = await this.replyChat(sessionKey, ownChat, channel, msg);
+    if (!chatId) {
+      answer(false);
+      return;
+    }
+    // A thread session's own chat gets the reply in its thread; any other
+    // chat gets it as an ordinary message, or as a reply to the quote.
+    const replyOpts =
+      chatId === ownChat
+        ? this.replyTarget(session, msg.replyToMessageId)
+        : msg.replyToMessageId
+          ? { replyToMessageId: msg.replyToMessageId, replyInThread: false }
+          : undefined;
 
     logger.info("forwarding reply", {
       sessionKey,
@@ -390,7 +432,7 @@ export class CorkDaemon {
         // Everything acked so far, not just the oldest one: see
         // takePendingReactions for why a reply cannot name the message it
         // answers, and why speaking at all settles the whole backlog.
-        this.clearAcks(sessionKey, chatId, channel);
+        this.clearAcks(sessionKey, ownChat, channel);
         // No id back means nothing went out: the text was empty and every
         // attachment failed, each already logged by the channel.
         if (!res?.messageId) logger.error("reply sent nothing", { sessionKey, channel: channel.name });
@@ -400,6 +442,45 @@ export class CorkDaemon {
         logger.error("failed to send reply", { sessionKey, channel: channel.name, err });
         answer(false);
       });
+  }
+
+  /**
+   * The chat a reply goes to, or undefined when it may not be sent.
+   *
+   * The session's own chat unless the model names another, which must be a
+   * chat linked to this session. A quoted message decides on its own where a
+   * reply lands — the channel replies in the message's chat whatever else is
+   * asked — so it has to be in that same chat: naming one chat and quoting
+   * another is refused rather than sent to either. A quote cork cannot place
+   * is allowed only in the session's own chat.
+   */
+  private async replyChat(
+    sessionKey: string,
+    ownChat: string,
+    channel: Channel,
+    msg: ReplyMessage
+  ): Promise<string | undefined> {
+    const mgr = this.router.sessionManager;
+    const chatId = msg.chatId || ownChat;
+    if (chatId !== ownChat && !mgr.mayReplyTo(sessionKey, chatId)) {
+      logger.warn("reply to a chat not linked to this session", { sessionKey, chatId });
+      return undefined;
+    }
+    const quote = msg.replyToMessageId;
+    if (!quote) return chatId;
+    // Looked up only for another chat: a quote in the session's own chat
+    // that cork does not remember is let through unchecked, as it always was,
+    // rather than costing every such reply a round trip.
+    const quotedChat =
+      mgr.inboundChat(sessionKey, quote) ??
+      (chatId !== ownChat
+        ? await channel.messageChatId?.(quote).catch(() => undefined)
+        : undefined);
+    if (quotedChat ? quotedChat !== chatId : chatId !== ownChat) {
+      logger.warn("reply quotes a message in another chat", { sessionKey, chatId, quotedChat });
+      return undefined;
+    }
+    return chatId;
   }
 
   private handleSessionError(sessionKey: string, errorMsg: string): void {

@@ -11,6 +11,7 @@ import { TMUX_PREFIX, tmuxLabel, liveTmuxSessions } from "../session/tmux.js";
 import { paths } from "../config/paths.js";
 import type { WebConfig } from "../config/schema.js";
 import { collectStatus } from "../session/status.js";
+import { linkedInto } from "../session/links.js";
 import { getLogger } from "../logger.js";
 
 const logger = getLogger("web");
@@ -344,8 +345,16 @@ export class WebServer {
 
     if (url.pathname === "/api/sessions") {
       const live = liveTmuxSessions();
-      const sessions = listSessions()
+      const all = listSessions();
+      const sessions = all
+        // A linked chat's record runs no Claude — there is nothing to open or
+        // start. Its conversation is in the session it is linked to, which
+        // carries the list so the page can show it has them.
+        .filter(({ meta }) => !meta.linkTo)
         .map(({ key, meta }) => ({
+          linked: linkedInto(all, key)
+            .map((r) => ({ chatId: r.meta.chatId, chatName: r.meta.chatName || r.meta.chatId }))
+            .sort((a, b) => a.chatName.localeCompare(b.chatName)),
           key,
           channel: meta.channel ?? "lark",
           chatName: meta.chatName,

@@ -79,6 +79,13 @@ export interface SessionMeta {
    */
   dialogNotices?: boolean;
   /**
+   * Another session's id: this chat's messages go to that session instead, and
+   * this record never starts a Claude of its own while it is set. Set by
+   * `cork link`, cleared by `cork unlink` (see links.ts). Only ever on a
+   * chat's whole-chat record — its threads follow it.
+   */
+  linkTo?: string;
+  /**
    * A local session only: its name was typed by someone, at creation or in a
    * rename, rather than taken from the workspace's directory. Only such a name
    * is given to claude as `--name`.

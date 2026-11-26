@@ -489,6 +489,10 @@ export class LarkChannel implements Channel {
     return larkFetchMessage(this.client, messageId);
   }
 
+  async messageChatId(messageId: string): Promise<string | undefined> {
+    return (await larkFetchMessage(this.client, messageId))?.chatId || undefined;
+  }
+
   async fetchThreadMessages(threadId: string): Promise<ThreadMessageItem[]> {
     return larkFetchThreadMessages(this.client, threadId);
   }

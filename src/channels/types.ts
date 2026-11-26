@@ -171,4 +171,11 @@ export interface Channel {
    * up just leaves sessions named after their chat id.
    */
   fetchChatName?(chatId: string, senderId?: string): Promise<string>;
+  /**
+   * The chat a message is in, or undefined when it cannot be found. A reply
+   * quoting a message lands in that message's chat, so a reply meant for one
+   * chat is checked against it. Optional: without it only messages cork
+   * delivered itself can be quoted outside a session's own chat.
+   */
+  messageChatId?(messageId: string): Promise<string | undefined>;
 }

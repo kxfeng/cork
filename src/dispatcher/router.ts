@@ -39,18 +39,23 @@ export class MessageRouter implements Dispatcher {
     await this.queue.enqueue(queueKey, async () => {
       logger.debug("dequeued, processing", { messageId: message.messageId });
       try {
-        // Ensure session is loaded into memory for both commands and messages
-        this.sessionManager.ensureSession(message);
+        // A linked chat's messages all go to the session it is linked to, as
+        // text: no command runs there — not even an owner's — since the
+        // session they would act on is not this chat's.
+        if (!this.sessionManager.linkOf(message.channel, message.chatId)) {
+          // Ensure session is loaded into memory for both commands and messages
+          this.sessionManager.ensureSession(message);
 
-        // Try command first
-        const cmdResult = await handleCommand(
-          channel,
-          message,
-          this.sessionManager
-        );
-        if (cmdResult.handled) {
-          syncReplied = true;
-          return;
+          // Try command first
+          const cmdResult = await handleCommand(
+            channel,
+            message,
+            this.sessionManager
+          );
+          if (cmdResult.handled) {
+            syncReplied = true;
+            return;
+          }
         }
 
         // Route to session via UDS
@@ -77,6 +82,11 @@ export class MessageRouter implements Dispatcher {
   }
 
   sessionExists(channel: string, chatId: string, threadId?: string): boolean {
+    // A linked chat's threads have no records of their own, so every message
+    // in one would look like the start of a new thread and be seeded with the
+    // whole thread again. The session handling it reads a thread's history
+    // when it needs to, as it does the chat's.
+    if (this.sessionManager.linkOf(channel, chatId)) return true;
     return this.sessionManager.sessionExists(channel, chatId, threadId);
   }
 
@@ -103,9 +113,11 @@ export class MessageRouter implements Dispatcher {
     reactionId: string,
     threadId?: string
   ): void {
-    const key = this.sessionManager.sessionKeyFor(channel, chatId, threadId);
+    // The session that will answer: a linked chat's ack is cleared by the
+    // reply of the session it is linked to.
+    const key = this.sessionManager.deliveryKey(channel, chatId, threadId);
     if (!key) return;
-    this.sessionManager.trackPendingReaction(key, messageId, reactionId);
+    this.sessionManager.trackPendingReaction(key, messageId, reactionId, chatId);
   }
 
   async shutdown(): Promise<void> {

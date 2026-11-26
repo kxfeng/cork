@@ -1,6 +1,23 @@
 import { readLatestUsage, formatModelContext } from "./transcript.js";
 import { TMUX_PREFIX, tmuxAttachHint } from "./tmux.js";
-import type { SessionMeta } from "./store.js";
+import { listSessions, type SessionMeta } from "./store.js";
+import { linkedInto } from "./links.js";
+
+/** A chat linked to a session, as the status shows it. */
+export interface LinkedChat {
+  chatId: string;
+  chatName: string;
+}
+
+/** How many linked chats `/status` names before it only counts the rest. */
+export const STATUS_LINKS_SHOWN = 8;
+
+/** The chats linked to a session, by name. */
+export function linkedChats(key: string): LinkedChat[] {
+  return linkedInto(listSessions(), key)
+    .map(({ meta }) => ({ chatId: meta.chatId, chatName: meta.chatName || meta.chatId }))
+    .sort((a, b) => a.chatName.localeCompare(b.chatName));
+}
 
 /**
  * Everything `/status` reports about one session, as data rather than prose.
@@ -24,6 +41,8 @@ export interface SessionStatus {
   claudeContext: string;
   /** The command that opens this session's pane in a real terminal. */
   terminal: string;
+  /** Chats whose messages come to this session (see links.ts). */
+  linked: LinkedChat[];
 }
 
 /**
@@ -46,6 +65,7 @@ export async function collectStatus(
     sessionId: meta.sessionId,
     claudeContext: formatModelContext(usage),
     terminal: tmuxAttachHint(TMUX_PREFIX + key),
+    linked: linkedChats(key),
   };
 }
 
@@ -60,5 +80,15 @@ export function formatStatusMarkdown(s: SessionStatus): string {
   lines.push(`Claude session: \`${s.sessionId}\``);
   lines.push(`Claude context: \`${s.claudeContext}\``);
   lines.push(`Terminal: \`${s.terminal}\``);
+  if (s.linked.length) {
+    // A chat line, not a page: past a handful, the count says enough.
+    const shown = s.linked
+      .slice(0, STATUS_LINKS_SHOWN)
+      .map((c) => `${c.chatName} (\`${c.chatId}\`)`);
+    const more = s.linked.length - shown.length;
+    lines.push(
+      `Linked chats (${s.linked.length}): ${shown.join(", ")}${more > 0 ? `, … and ${more} more` : ""}`
+    );
+  }
   return lines.join("\n");
 }

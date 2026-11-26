@@ -26,6 +26,7 @@ import {
   type CompactOutcome,
 } from "./transcript.js";
 import { readDialog, type Dialog } from "./dialog.js";
+import { checkLink, checkUnlink, type LinkCheck, type LinkRecord } from "./links.js";
 import {
   parseModelPicker,
   PICKER_FOOTER,
@@ -473,9 +474,15 @@ function shellQuoted(v: string): string {
 }
 
 /** The attributes of the `<channel>` tag the model reads a message in. */
-export function channelMeta(message: IncomingMessage): Record<string, string> {
+export function channelMeta(
+  message: IncomingMessage,
+  chatName = message.chatName
+): Record<string, string> {
   return {
     chatId: message.chatId,
+    // Which chat this is by name: a session can get messages from chats linked
+    // to it, and the id alone does not say which one a person means.
+    ...(chatName && chatName !== message.chatId ? { chatName } : {}),
     senderId: message.senderId,
     messageId: message.messageId,
     // Omitted rather than blank when unresolved — an empty attribute would
@@ -643,7 +650,13 @@ interface QueuedMessage {
 interface PendingReaction {
   messageId: string;
   reactionId: string;
+  /** The chat the message is in, when it is not the session's own — a
+   * message from a linked chat. */
+  chatId?: string;
 }
+
+/** How many delivered message ids a session remembers the chat of. */
+const INBOUND_CHATS_MAX = 500;
 
 interface ActiveSession {
   key: string;
@@ -661,6 +674,13 @@ interface ActiveSession {
    * the model's reply back into the right thread (im.message.reply). Updated
    * on each real dispatch; not touched by synthetic system messages. */
   lastInboundMessageId?: string;
+  /**
+   * Message id → chat, for the messages delivered to this session lately. A
+   * reply quoting one lands in that message's chat whatever else it says, so
+   * the daemon checks the quote against the chat the reply is meant for. Kept
+   * in memory only; an id it has forgotten is looked up from the channel.
+   */
+  inboundChats?: Map<string, string>;
   /** Per-session transcript watcher — created at spawn, stopped at killTmux. */
   transcriptWatcher?: TranscriptWatcher;
 }
@@ -1018,10 +1038,100 @@ export class SessionManager extends EventEmitter {
     return session;
   }
 
-  trackPendingReaction(key: string, messageId: string, reactionId: string): void {
+  trackPendingReaction(
+    key: string,
+    messageId: string,
+    reactionId: string,
+    chatId?: string
+  ): void {
     const session = this.sessions.get(key);
     if (!session) return;
-    session.pendingReactions.push({ messageId, reactionId });
+    session.pendingReactions.push({
+      messageId,
+      reactionId,
+      ...(chatId && chatId !== session.meta.chatId ? { chatId } : {}),
+    });
+  }
+
+  /** The session a chat's messages are linked to, or undefined. */
+  linkOf(channel: string, chatId: string): string | undefined {
+    const key = this.keyFor(channel, chatId);
+    if (!key) return undefined;
+    const meta = this.sessions.get(key)?.meta ?? loadSession(key);
+    return meta?.linkTo || undefined;
+  }
+
+  /** The session that handles a message from this chat/thread: the link's
+   * target when the chat is linked, the chat's own otherwise. */
+  deliveryKey(channel: string, chatId: string, threadId?: string): string | undefined {
+    return this.linkOf(channel, chatId) ?? this.keyFor(channel, chatId, threadId);
+  }
+
+  /** Whether a session may send to this chat: its own, or one linked to it. */
+  mayReplyTo(key: string, chatId: string): boolean {
+    const meta = this.sessions.get(key)?.meta ?? loadSession(key);
+    if (!meta) return false;
+    if (meta.chatId === chatId) return true;
+    return this.linkOf(meta.channel ?? "lark", chatId) === key;
+  }
+
+  /** The chat of a message delivered to this session lately, if remembered. */
+  inboundChat(key: string, messageId: string): string | undefined {
+    return this.sessions.get(key)?.inboundChats?.get(messageId);
+  }
+
+  private rememberInbound(session: ActiveSession, messageId: string, chatId: string): void {
+    const map = (session.inboundChats ??= new Map());
+    map.set(messageId, chatId);
+    if (map.size > INBOUND_CHATS_MAX) map.delete(map.keys().next().value!);
+  }
+
+  /** Every record, the in-memory copy where there is one. */
+  private allRecords(): LinkRecord[] {
+    return listSessions().map(({ key, meta }) => ({
+      key,
+      meta: this.sessions.get(key)?.meta ?? meta,
+    }));
+  }
+
+  /**
+   * Send a chat's messages to another session (see links.ts). The chat gets a
+   * record if it has none, holding its settings; a Claude of its own that is
+   * running is stopped, since nothing reaches it any more. The target is
+   * started, so a message sent to it next finds it up.
+   */
+  link(channel: string, chatId: string, to: string): LinkCheck {
+    const check = checkLink(this.allRecords(), channel, chatId, to);
+    if (!check.ok) return check;
+    const session = this.ensureSession({
+      channel,
+      chatId,
+      chatType: "group",
+      messageId: "",
+      senderId: "",
+      text: "",
+    } as IncomingMessage);
+    session.meta.linkTo = to;
+    saveSession(session.key, session.meta);
+    // Whatever state memory says: a pane can outlive what this daemon knows.
+    this.stopSessionByKey(session.key);
+    logger.info("linked chat", { channel, chatId, key: session.key, to });
+    this.startSessionByKey(to);
+    return { ok: true };
+  }
+
+  /** Give a linked chat back its own session, reusing its record. */
+  unlink(channel: string, chatId: string): LinkCheck {
+    const check = checkUnlink(this.allRecords(), channel, chatId);
+    if (!check.ok) return check;
+    const key = this.keyFor(channel, chatId)!;
+    const session = this.sessions.get(key);
+    const meta = session?.meta ?? loadSession(key)!;
+    delete meta.linkTo;
+    saveSession(key, meta);
+    logger.info("unlinked chat", { channel, chatId, key });
+    this.startSessionByKey(key);
+    return { ok: true };
   }
 
   /**
@@ -1053,6 +1163,17 @@ export class SessionManager extends EventEmitter {
   async dispatch(
     message: IncomingMessage
   ): Promise<void> {
+    const linkTo = this.linkOf(message.channel, message.chatId);
+    if (linkTo) {
+      if (this.dispatchLinked(message, linkTo)) return;
+      // The target is gone: the link points nowhere, so the chat is its own
+      // again rather than silent.
+      logger.warn("link target missing, chat unlinked", { chatId: message.chatId, linkTo });
+      const own = this.ensureSession({ ...message, threadId: undefined });
+      delete own.meta.linkTo;
+      saveSession(own.key, own.meta);
+    }
+
     const key = this.keyForOrNew(
       message.channel,
       message.chatId,
@@ -1080,13 +1201,68 @@ export class SessionManager extends EventEmitter {
       session.meta.threadRootId = message.threadRootId;
     }
     saveSession(key, session.meta);
+    this.rememberInbound(session, message.messageId, message.chatId);
 
     const udsMsg: QueuedMessage = {
       chatId: message.chatId,
       content: message.text,
-      meta: channelMeta(message),
+      meta: channelMeta(message, session.meta.chatName),
     };
+    this.deliver(session, udsMsg);
+  }
 
+  /**
+   * A message from a linked chat: the chat's own record keeps its activity and
+   * name, and the message goes to the target session, tagged with the chat it
+   * came from. False when the target has no record.
+   */
+  private dispatchLinked(message: IncomingMessage, to: string): boolean {
+    const targetMeta = this.sessions.get(to)?.meta ?? loadSession(to);
+    if (!targetMeta) return false;
+
+    // Threads follow their chat: the whole-chat record stands for all of it.
+    const own = this.ensureSession({ ...message, threadId: undefined });
+    own.meta.lastActiveAt = new Date().toISOString();
+    own.meta.lastMessagePreview =
+      (message.text.split("\n").find((l) => l.trim()) || "").slice(0, 50);
+    if (message.chatName) own.meta.chatName = message.chatName;
+    if (message.chatType) own.meta.chatType = message.chatType;
+    saveSession(own.key, own.meta);
+
+    const target = this.sessionByKey(to, targetMeta);
+    // Its own idle clock: a session handling a linked chat is in use.
+    target.meta.lastActiveAt = new Date().toISOString();
+    saveSession(to, target.meta);
+    this.rememberInbound(target, message.messageId, message.chatId);
+
+    this.deliver(target, {
+      chatId: message.chatId,
+      content: message.text,
+      meta: channelMeta(message, own.meta.chatName),
+    });
+    return true;
+  }
+
+  /** The in-memory session for a key, loaded from its record if need be. */
+  private sessionByKey(key: string, meta: SessionMeta): ActiveSession {
+    let session = this.sessions.get(key);
+    if (session) return session;
+    session = {
+      key,
+      meta,
+      state: "inactive",
+      messageQueue: [],
+      channelRegistered: false,
+      dialogDismissed: false,
+      pendingReactions: [],
+    };
+    this.sessions.set(key, session);
+    this.rememberId(key, meta);
+    return session;
+  }
+
+  private deliver(session: ActiveSession, udsMsg: QueuedMessage): void {
+    const { key } = session;
     switch (session.state) {
       case "inactive":
         session.messageQueue.push(udsMsg);
@@ -2421,6 +2597,8 @@ export class SessionManager extends EventEmitter {
   startSessionByKey(key: string, opts: { byUser?: boolean } = {}): boolean {
     const meta = this.sessions.get(key)?.meta ?? loadSession(key);
     if (!meta) return false;
+    // A linked chat's record has no Claude of its own to start.
+    if (meta.linkTo) return false;
     if (opts.byUser && isLocal(meta)) {
       meta.keepAlive = true;
       meta.lastActiveAt = new Date().toISOString();
@@ -2755,6 +2933,10 @@ export class SessionManager extends EventEmitter {
   }): void {
     const { channel, chatId, threadId } = opts;
     const key = this.keyForOrNew(channel, chatId, threadId);
+    if ((this.sessions.get(key)?.meta ?? loadSession(key))?.linkTo) {
+      logger.warn("not preparing a linked chat's session", { key, chatId });
+      return;
+    }
 
     let session = this.sessions.get(key);
     if (!session) {

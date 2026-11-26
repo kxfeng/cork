@@ -24,7 +24,10 @@ export interface ReplyMessage extends UdsMessage {
   content: string;
   /** Local paths to upload and send alongside the text. */
   files?: string[];
-  /** Message to quote, chosen by the model. Ignored in a thread session. */
+  /** Chat to send to, when not the session's own: one linked to it. */
+  chatId?: string;
+  /** Message to quote, chosen by the model. Ignored in a thread session's
+   * own chat. */
   replyToMessageId?: string;
   /** Open ids to @mention at the head of the reply, chosen by the model. A
    * lone string comes from a bridge that predates lists. */

@@ -208,6 +208,10 @@
       .ib:hover { color: var(--fg); border-color: #3d3d47; background: #26262d; }
       .ib svg { width: 12px; height: 12px; fill: currentColor; }
       .ib.danger:hover { color: #ff7070; border-color: #5c2b2b; background: #2b1a1a; }
+      /* Linked chats: wider, with the count beside the glyph, and in colour —
+         it is there to be noticed, not only found. */
+      .ib.links { width: auto; padding: 0 7px; gap: 4px; color: #7fb3ff; border-color: #2f4a6b; font-size: 11px; }
+      .ib.links:hover { color: #a9ccff; border-color: #3d5f88; background: #1c2633; }
       /* Confirmation for destructive actions. Drawn in-page rather than using
          confirm(), which blocks the page and every event behind it. */
       #modal {
@@ -857,10 +861,26 @@
         });
       }
 
+      /** The chats linked to a session — a list to read, nothing to change. */
+      async function showLinks(s) {
+        await dialog({
+          title: "Linked chats",
+          html:
+            `<p class="hint">Messages from these chats come to this session, ` +
+            `and it answers in them. Change links by asking the session.</p>` +
+            '<dl class="info">' +
+            (s.linked || [])
+              .map((c) => `<dt>${escapeHtml(c.chatName)}</dt><dd>${escapeHtml(c.chatId)}</dd>`)
+              .join("") +
+            "</dl>",
+        });
+      }
+
       const ICON = {
         start: '<svg viewBox="0 0 16 16"><path d="M5 3.2v9.6c0 .4.4.6.7.4l7.2-4.8c.3-.2.3-.6 0-.8L5.7 2.8c-.3-.2-.7 0-.7.4z"/></svg>',
         stop: '<svg viewBox="0 0 16 16"><rect x="4.3" y="4.3" width="7.4" height="7.4" rx="1.2"/></svg>',
         trash: '<svg viewBox="0 0 16 16"><path d="M6.3 1.6h3.4c.4 0 .7.3.7.7v.8h2.7c.4 0 .7.3.7.6s-.3.6-.7.6h-.6l-.6 8.3c0 .8-.7 1.4-1.5 1.4H5.6c-.8 0-1.4-.6-1.5-1.4l-.6-8.3H2.9c-.4 0-.7-.3-.7-.6s.3-.6.7-.6h2.7v-.8c0-.4.3-.7.7-.7zm.7 1.5h2v-.3h-2v.3z"/></svg>',
+        link: '<svg viewBox="0 0 16 16"><path d="M6.6 9.4a.7.7 0 01-.5-1.2l2.8-2.8a.7.7 0 111 1L7.1 9.2a.7.7 0 01-.5.2zM4.6 13.5a3 3 0 01-2.1-5.2l1.7-1.7a.7.7 0 111 1L3.5 9.3a1.6 1.6 0 002.3 2.3l1.7-1.7a.7.7 0 111 1l-1.7 1.7a3 3 0 01-2.2.9zm6.2-4a.7.7 0 01-.5-1.2l1.7-1.7a1.6 1.6 0 10-2.3-2.3L8 6a.7.7 0 11-1-1l1.7-1.7a3 3 0 114.3 4.3l-1.7 1.7a.7.7 0 01-.5.2z"/></svg>',
         info: '<svg viewBox="0 0 16 16"><path d="M8 1.4a6.6 6.6 0 100 13.2A6.6 6.6 0 008 1.4zm0 1.3a5.3 5.3 0 110 10.6A5.3 5.3 0 018 2.7zm0 1.5a.9.9 0 100 1.8.9.9 0 000-1.8zM7.3 7h1.4v4.6H7.3V7z"/></svg>',
       };
 
@@ -881,6 +901,11 @@
           b.disabled = busy;
           box.appendChild(b);
         };
+        const linked = s.linked || [];
+        if (linked.length) {
+          add(`Linked chats — ${linked.length} chat${linked.length > 1 ? "s" : ""} send their messages to this session`,
+            ICON.link + `<span>${linked.length}</span>`, () => showLinks(s), "links");
+        }
         add("Info — what /status reports for this session", ICON.info,
           () => showInfo(s.key));
         if (s.alive) {

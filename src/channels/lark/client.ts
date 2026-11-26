@@ -439,6 +439,7 @@ export interface FetchedMessage {
   createTime?: number;
   /** Mention placeholders → names. Needed to render `@_user_N` as an address. */
   mentions?: LarkMention[];
+  chatId?: string;
 }
 
 export interface ThreadMessageItem {
@@ -523,6 +524,7 @@ export async function fetchMessage(
       senderType: item.sender?.sender_type,
       createTime: parseInt(item.create_time || "0", 10) || undefined,
       mentions: item.mentions,
+      chatId: item.chat_id,
     };
   } catch (err) {
     logger.debug("failed to fetch message", { err, messageId });

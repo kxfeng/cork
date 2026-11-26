@@ -157,6 +157,48 @@ Everything cork itself writes — chat replies, notices, the text it renders for
 the model — is in English. Keep new strings English; the bilingual prompts of
 `cork setup` are the one exception, kept as they are.
 
+### 2.6 Linked Chats
+
+One session can answer several chats. A chat **linked** to another chat's
+session sends its messages there and runs no Claude of its own; the session
+answers in it through the reply tool's `chatId`.
+
+- **Where it is kept**: on the linked chat's own record, as `linkTo` (the target's
+  cork session id). The record keeps the chat's settings, which still apply to
+  it — the @mention rule, `/allow`, its name — and `role` is decided as for any
+  message: an owner is an owner in every chat. A chat with no record gets one
+  holding only its settings. Its threads follow it; they have no records.
+- **One level**: a linked chat cannot be a target, a chat others are linked to
+  cannot be linked, a direct message is never linked (it is where the owner
+  talks to the session handling the others), and both ends are on the same
+  channel. Rules in `src/session/links.ts`, checked by the CLI against the
+  records on disk and again by the daemon.
+- **Delivery**: a message from a linked chat updates the chat's own record
+  (activity, preview, name) and is delivered to the target, which is woken if
+  stopped. Its tag carries the source `chatId` and `chatName`. The ack emoji is
+  held by the target and removed from the message in its own chat. No slash
+  command runs in a linked chat — an owner's included; it all reaches the
+  target as text. A thread message is never seeded as a new thread.
+- **Replies**: the reply tool takes an optional `chatId`; absent, the reply goes
+  to the session's own chat. Only that chat and chats linked to the session are
+  accepted. A quote lands in its own message's chat whatever else is asked, so
+  it must be in the chat named: cork remembers which chat each delivered
+  message came from, and looks up a quote it does not remember when the reply
+  is for another chat. Anything else is `send error`.
+- **Changing links**: `cork link` / `cork unlink` (§4.5b). Linking stops the
+  chat's own Claude if it runs and starts the target; unlinking clears `linkTo`
+  and starts the chat's own session — the one it had, so the same Claude
+  conversation resumes. A link whose target record is gone is dropped on the
+  chat's next message, which then goes to its own session.
+- **Handover** is not cork's: the session taking a chat over reads its history,
+  and an agent that knows something the history does not tell it with
+  SendMessage. The cork skill says how a session treats linked chats.
+- **Seeing links**: cork web does not list a linked chat's record — there is
+  nothing to open or start; its conversation is in the target's pane. A session
+  chats are linked to shows a link button with their count in its header,
+  opening the list (read only). `/status` in the target's chat names up to 8 of
+  them and counts the rest.
+
 ## 3. Communication Protocol
 
 ### 3.1 UDS Server
@@ -371,7 +413,7 @@ Deliberately only the session *count*: each session needs eight lines to describ
 cork session list
 ```
 
-Lists all sessions with chat name, workspace, Claude session ID, context usage, last active time, last message preview, and the `tmux attach -t cork_{sessionId}` command to view the live Claude Code interface. Ordered by chat name (the web view orders by recency instead — see `sortSessionsForDisplay`).
+Lists all sessions with chat name, workspace, Claude session ID, context usage, last active time, last message preview, and the `tmux attach -t cork_{sessionId}` command to view the live Claude Code interface. Ordered by chat name (the web view orders by recency instead — see `sortSessionsForDisplay`). A linked chat shows its chat id and `Linked to:` instead; a session chats are linked to lists them as `Linked chats:`.
 
 ### 4.5a `cork session create`
 
@@ -394,6 +436,24 @@ looked up as the bot. `--chatName` skips that lookup — the only way to name a
 session for a chat the bot is not in yet, since claude takes its name at launch
 only. `/new-chat` passes `--mentionRequired false`: a group made for one task
 answers without an @mention.
+
+A chat that is linked (§2.6) is refused: `cork unlink` gives it its own session.
+
+### 4.5b `cork link` / `cork unlink`
+
+```bash
+cork link --chat <chat id> --to <session id> [--channel lark]
+cork unlink --chat <chat id> [--channel lark]
+```
+
+Link a chat to a session, or give a linked chat its own session again (§2.6).
+`--chat` is the chat's id on its channel — it needs no session, and the bot
+need not be in it yet; `--to` is a cork session id (`$CORK_SESSION_KEY` for the
+caller's own). The CLI checks the rules against the records on disk and prints
+the reason when refused, then enqueues `link_chat` / `unlink_chat` and waits up
+to 10 s for the record to change, since the spool carries nothing back; exit 0
+only when it has. They are meant for the model, asked by the owner in words —
+there is no chat command for them.
 
 ### 4.6 `cork migrate-sessions`
 
@@ -472,7 +532,7 @@ Commands sent in chat (private or group). Handled before routing to Claude Code.
 ### 6.2 Outbound Pipeline (Channel MCP → Cork → Lark)
 
 1. Claude Code generates complete reply, calls channel MCP's `reply` tool with full text
-2. Channel MCP sends reply via UDS to cork daemon, as a request it waits on
+2. Channel MCP sends reply via UDS to cork daemon, as a request it waits on. The reply names the chat when it is not the session's own: a chat linked to the session (§2.6).
 3. Cork formats reply as Lark `post` rich text message
 4. Cork sends to Lark API
 5. After successful send, Cork pops the oldest entry from `session.pendingReactions` (FIFO) and removes that ack reaction. This guarantees the emoji stays visible until the user actually sees Claude's reply, instead of disappearing the moment Cork dispatches.
@@ -606,6 +666,7 @@ Older installs have `config.jsonc`. The first load moves it: parsed leniently wi
 ```
 
 **Field notes:**
+- `linkTo` — set on a linked chat's record: the session its messages go to (§2.6). Such a record never starts a Claude.
 - `claudeSessionStarted` — `false` until cork first delivers a message to the session. Decides only whether a missing transcript is reported as cleaned up; resume itself goes by the transcript file.
 - `lastMessagePreview` — only the first non-empty line of the user's message, truncated to 50 chars. Avoids ugly multi-line snippets in `cork session list`.
 - `mentionRequired` — replaces the legacy `chat_setting_lark_*.json` files. Toggled by `/mention-on` / `/mention-off` in group chats.
