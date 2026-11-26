@@ -179,7 +179,8 @@ answers in it through the reply tool's `chatId`.
   link when the channel cannot tell.
 - **Delivery**: a message from a linked chat updates the chat's own record
   (activity, preview, name) and is delivered to the target, which is woken if
-  stopped. Its tag carries the source `chatId` and `chatName`. The ack emoji is
+  stopped. Its tag carries the source `chatId` and `chatName`, and `threadId`
+  for a message in a thread (on every channel message, not only linked ones). The ack emoji is
   held by the target and removed from the message in its own chat; a reply
   into one chat takes only that chat's acks — another linked chat still waiting
   keeps its own — while an empty reply, which goes to no chat, takes them all. No slash

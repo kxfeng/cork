@@ -441,3 +441,20 @@ describe("linked chats in /status", () => {
     expect(text).not.toContain("Linked");
   });
 });
+
+describe("threadId on the channel tag", () => {
+  it("is set on a message in a thread, and only there", async () => {
+    const { channelMeta } = await import("../src/session/manager.js");
+    expect(channelMeta(message("oc_g", { threadId: "omt_1" })).threadId).toBe("omt_1");
+    expect(channelMeta(message("oc_g")).threadId).toBeUndefined();
+  });
+
+  it("reaches the target with a linked chat's thread message", async () => {
+    saveSession("main", meta("oc_main"));
+    saveSession("g", meta("oc_g", { linkTo: "main" }));
+    const { mgr, sent } = newManager();
+    connect(mgr, "main");
+    await mgr.dispatch(message("oc_g", { threadId: "omt_9" }));
+    expect(sent[0].meta.threadId).toBe("omt_9");
+  });
+});

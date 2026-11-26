@@ -117,9 +117,11 @@ come from the chat itself, and so does `role`: an owner is an owner anywhere.
 
 - Each message's `chatId` / `chatName` say which chat it came from. Answer it
   there: pass that `chatId` to the reply tool (leave it out for your own chat).
-  A quote (`replyToMessageId`) must be in the chat you name. A message in a
-  thread of a linked chat is answered in that thread only when you quote it;
-  without a quote the reply goes to the chat's main conversation.
+  A quote (`replyToMessageId`) must be in the chat you name. Quote the message
+  you are answering: a reply to one in a thread lands in that thread only by
+  quoting it, and goes to the chat's main conversation otherwise.
+- A message in a thread carries `threadId`. A linked chat's threads come with
+  no history; read the thread's when you need its background.
 - Keep chats apart: what was said in one chat — your own included — is not
   repeated in another unless the owner asks for it.
 - In a linked chat no slash command runs, not even an owner's; it reaches you as

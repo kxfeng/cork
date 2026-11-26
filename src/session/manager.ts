@@ -484,6 +484,10 @@ export function channelMeta(
     // Which chat this is by name: a session can get messages from chats linked
     // to it, and the id alone does not say which one a person means.
     ...(chatName && chatName !== message.chatId ? { chatName } : {}),
+    // Only on a message in a thread. A thread's own session needs no telling,
+    // but a session a chat is linked to gets all its threads at once, with no
+    // thread seeded; the id is what lets it read a thread's history.
+    ...(message.threadId ? { threadId: message.threadId } : {}),
     senderId: message.senderId,
     messageId: message.messageId,
     // Omitted rather than blank when unresolved — an empty attribute would
