@@ -1019,6 +1019,7 @@ export class SessionManager extends EventEmitter {
       lastMessagePreview: "",
       claudeSessionStarted: false,
       mentionRequired: true,
+      ...(message.threadId ? {} : { dialogNotices: false }),
     };
 
     session = {
@@ -2619,6 +2620,22 @@ export class SessionManager extends EventEmitter {
    * session that marks it as meant to be up, so the daemon brings it back on
    * its next start (see restoreLocalSessions).
    */
+  /**
+   * Whether claude's dialogs are posted to this session's chat. Only when its
+   * chat's record says `dialogNotices: true`: a chat the bot was merely added
+   * to may be a large public one, and a prompt there exposes what the session
+   * is doing to everyone in it. A thread follows its chat. A linked chat is
+   * never told — it has no Claude of its own, and its target's dialogs belong
+   * to the target's chat.
+   */
+  private announcesDialogs(meta: SessionMeta): boolean {
+    const chatKey = meta.threadId
+      ? this.keyFor(meta.channel ?? "lark", meta.chatId)
+      : undefined;
+    const chat = chatKey ? this.sessions.get(chatKey)?.meta ?? loadSession(chatKey) : meta;
+    return !meta.linkTo && !chat?.linkTo && chat?.dialogNotices === true;
+  }
+
   startSessionByKey(key: string, opts: { byUser?: boolean } = {}): boolean {
     const meta = this.sessions.get(key)?.meta ?? loadSession(key);
     if (!meta) return false;
@@ -2928,6 +2945,7 @@ export class SessionManager extends EventEmitter {
       mentionRequired: true,
       // Who may talk here is about the chat, not the conversation.
       ...(previous?.allows?.length ? { allows: previous.allows } : {}),
+      ...(previous?.dialogNotices !== undefined ? { dialogNotices: previous.dialogNotices } : {}),
     };
 
     saveSession(key, meta);
@@ -2980,6 +2998,7 @@ export class SessionManager extends EventEmitter {
         lastMessagePreview: "",
         claudeSessionStarted: false,
         mentionRequired: true,
+        ...(threadId ? {} : { dialogNotices: false }),
       };
       session = {
         key,
@@ -3324,10 +3343,10 @@ export class SessionManager extends EventEmitter {
       sessionKey: key,
       inject: (text, senderId) =>
         this.dispatchSystemMessage(key, meta.chatId, text, senderId),
-      // `dialogNotices: false` in session.json: this chat is not told about
-      // dialogs at all — one shared with other bots, where a prompt is nobody's
-      // to answer there. Handled from cork web instead.
-      dialog: meta.dialogNotices === false ? undefined : {
+      // Only a chat whose record says `dialogNotices: true` is told about
+      // dialogs; elsewhere they are answered from cork web (see
+      // announcesDialogs).
+      dialog: !this.announcesDialogs(meta) ? undefined : {
         // Null while the session is still starting: cork answers claude's own
         // startup dialogs itself (trust, dev-channel, resume), and reporting
         // those would be telling the user about something already handled.

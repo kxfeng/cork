@@ -430,7 +430,7 @@ Lists all sessions with chat name, workspace, Claude session ID, context usage, 
 
 ```bash
 cork session create --chat <id> [--channel lark] [--workspace <dir>] \
-  [--chatName <name>] [--dialogNotices false] [--mentionRequired false]
+  [--chatName <name>] [--dialogNotices true|false] [--mentionRequired false]
 ```
 
 Creates and warms a session for a chat before anyone speaks in it — what the
@@ -442,11 +442,12 @@ Settings are named exactly as in `session.json`, with no renaming in between,
 and only the ones cork or a skill sets are accepted; anything else is an unknown
 option, so a stray `--sessionId` never reaches the record. A setting not given
 keeps the default for a new session and leaves an existing one as it is: a
-group needs an @mention, dialogs are announced, and the name is the chat's title
+group needs an @mention, dialogs are not posted, and the name is the chat's title
 looked up as the bot. `--chatName` skips that lookup — the only way to name a
 session for a chat the bot is not in yet, since claude takes its name at launch
-only. `/new-chat` passes `--mentionRequired false`: a group made for one task
-answers without an @mention.
+only. `/new-chat` passes `--mentionRequired false --dialogNotices true`: a
+group made for one task answers without an @mention, and holds only the owner,
+so its dialogs can be posted there.
 
 A chat that is linked (§2.6) is refused: `cork unlink` gives it its own session.
 
@@ -682,7 +683,7 @@ Older installs have `config.jsonc`. The first load moves it: parsed leniently wi
 - `claudeSessionStarted` — `false` until cork first delivers a message to the session. Decides only whether a missing transcript is reported as cleaned up; resume itself goes by the transcript file.
 - `lastMessagePreview` — only the first non-empty line of the user's message, truncated to 50 chars. Avoids ugly multi-line snippets in `cork session list`.
 - `mentionRequired` — replaces the legacy `chat_setting_lark_*.json` files. Toggled by `/mention-on` / `/mention-off` in group chats.
-- `dialogNotices` — `false` keeps claude's dialogs out of the chat: the watcher neither announces a dialog nor reports it closed, and it is answered from cork web. For a chat shared with other bots, where a prompt is nobody's to answer. Absent means announced. Set at creation with `cork session create --dialogNotices false` (§4.5a); for an existing session, edit `session.json` and restart cork — a running daemon writes the file back from memory.
+- `dialogNotices` — only `true` posts claude's dialogs to the chat; otherwise the watcher neither announces a dialog nor reports it closed, and it is answered from cork web. A chat the bot was merely added to may be a large public group, where a prompt exposes what the session is doing. A chat's record made from a message gets `false`; `/new-chat` creates its group's with `cork session create --dialogNotices true` (§4.5a). A thread follows its chat and its record carries none; `/new` keeps it. A linked chat is never told, whatever its record says. For an existing session, edit `session.json` and restart cork — a running daemon writes the file back from memory.
 
 ### 7.4 mcp-config.json
 

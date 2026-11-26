@@ -53,8 +53,16 @@ describe("dialogNotices in session.json", () => {
     return w;
   }
 
-  it("watches for dialogs by default", async () => {
-    expect((await startedWith({})).dialogHooks).toBeDefined();
+  // Only a chat that asked for them sees claude's dialogs: one the bot was
+  // merely added to may be a large public group.
+  it("does not watch for dialogs when the record says nothing", async () => {
+    const w = await startedWith({ dialogNotices: undefined });
+    expect(w).toBeDefined();
+    expect(w.dialogHooks).toBeUndefined();
+  });
+
+  it("watches for dialogs when set to true", async () => {
+    expect((await startedWith({ dialogNotices: true })).dialogHooks).toBeDefined();
   });
 
   it("does not watch for dialogs when set to false", async () => {
@@ -62,7 +70,43 @@ describe("dialogNotices in session.json", () => {
     expect(w).toBeDefined();
     expect(w.dialogHooks).toBeUndefined();
   });
+
+  it("writes false into a chat's record made from a message", async () => {
+    const { mgr } = await makeManager();
+    const s = mgr.ensureSession({ channel: "lark", chatId: "oc_m", chatType: "group", messageId: "om", senderId: "ou", text: "hi" });
+    expect(savedMetaOrMem(mgr, s.key).dialogNotices).toBe(false);
+  });
+
+  it("lets a thread follow its chat", async () => {
+    const { mgr } = await makeManager();
+    mgr.prepareSession({ channel: "lark", chatId: "oc_t", dialogNotices: true });
+    const chatKey = mgr.sessionKeyFor("lark", "oc_t");
+    mgr.stopSessionByKey(chatKey);
+    const thread = mgr.ensureSession({ channel: "lark", chatId: "oc_t", threadId: "omt_1", chatType: "group", messageId: "om", senderId: "ou", text: "hi" });
+    expect(thread.meta.dialogNotices).toBeUndefined();
+    expect(mgr.announcesDialogs(thread.meta)).toBe(true);
+    mgr.sessions.get(chatKey).meta.dialogNotices = false;
+    expect(mgr.announcesDialogs(thread.meta)).toBe(false);
+  });
+
+  it("never tells a linked chat", async () => {
+    const { mgr } = await makeManager();
+    expect(mgr.announcesDialogs({ channel: "lark", chatId: "oc_l", dialogNotices: true, linkTo: "x" })).toBe(false);
+  });
+
+  it("carries the setting across /new", async () => {
+    const { mgr } = await makeManager();
+    mgr.prepareSession({ channel: "lark", chatId: "oc_n2", dialogNotices: true });
+    const key = mgr.sessionKeyFor("lark", "oc_n2");
+    mgr.stopSessionByKey(key);
+    const meta = mgr.createNewSession("lark", "oc_n2");
+    expect(meta.dialogNotices).toBe(true);
+  });
 });
+
+function savedMetaOrMem(mgr: any, key: string): Record<string, unknown> {
+  return mgr.sessions.get(key)?.meta ?? savedMeta(key);
+}
 
 describe("cork session create, as the daemon takes it", () => {
   it("writes dialogNotices into a session it prepares", async () => {

@@ -71,11 +71,13 @@ export interface SessionMeta {
    */
   keepAlive?: boolean;
   /**
-   * `false` keeps claude's dialogs (permission prompts, questions, pickers)
-   * out of this chat: they are neither announced nor reported closed, and are
-   * answered from cork web. Absent means announced. Set with
-   * `cork session create --dialogNotices false`, or by editing session.json and
-   * restarting cork — a running daemon writes the file back from memory.
+   * `true` posts claude's dialogs (permission prompts, questions, pickers) to
+   * this chat; otherwise they are neither announced nor reported closed, and
+   * are answered from cork web. A record made from a message gets `false`;
+   * `/new-chat` sets `true` with `cork session create --dialogNotices true`.
+   * Only a chat's own record holds it — a thread follows its chat. Changed by
+   * editing session.json and restarting cork — a running daemon writes the
+   * file back from memory.
    */
   dialogNotices?: boolean;
   /**
