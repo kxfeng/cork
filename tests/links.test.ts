@@ -261,66 +261,109 @@ describe("linking and delivery", () => {
 });
 
 describe("cork link / unlink", () => {
-  function deps(onEnqueue: (cmd: string, args: Record<string, unknown>) => void) {
+  /** Stands in for the daemon: `answer` is what it would write back. */
+  function deps(answer: (cmd: string, args: Record<string, unknown>) => { ok: boolean; error?: string } | undefined) {
+    const results = new Map<string, { ok: boolean; error?: string }>();
+    const asked: string[] = [];
     return {
+      asked,
       records: listSessions,
       enqueue: (cmd: string, args: Record<string, unknown>) => {
-        onEnqueue(cmd, args);
+        asked.push(cmd);
+        const res = answer(cmd, args);
+        if (res) results.set(args.resultId as string, res);
         return "id";
       },
+      result: (id: string) => results.get(id),
       sleep: async () => {},
       timeoutMs: 50,
     };
   }
 
   it("refuses with the reason, before asking the daemon", async () => {
-    const asked: string[] = [];
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    const code = await linkCommand(
-      { channel: "lark", chat: "oc_g", to: "nope" },
-      deps((cmd) => asked.push(cmd))
-    );
+    const d = deps(() => ({ ok: true }));
+    const code = await linkCommand({ channel: "lark", chat: "oc_g", to: "nope" }, d);
     expect(code).toBe(1);
-    expect(asked).toEqual([]);
+    expect(d.asked).toEqual([]);
     expect(err.mock.calls[0][0]).toContain("no session nope");
   });
 
-  it("succeeds once the record shows the link", async () => {
+  it("succeeds when the daemon says so", async () => {
     saveSession("main", meta("oc_main"));
-    saveSession("g", meta("oc_g"));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    const code = await linkCommand(
-      { channel: "lark", chat: "oc_g", to: "main" },
-      // Stands in for the daemon applying it.
-      deps(() => saveSession("g", { ...loadSession("g")!, linkTo: "main" }))
-    );
+    const code = await linkCommand({ channel: "lark", chat: "oc_g", to: "main" }, deps(() => ({ ok: true })));
     expect(code).toBe(0);
     expect(log.mock.calls[0][0]).toContain("linked oc_g → main");
   });
 
-  it("fails when the daemon never applies it", async () => {
+  it("passes on the daemon's reason when it refuses", async () => {
     saveSession("main", meta("oc_main"));
-    vi.spyOn(console, "error").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const code = await linkCommand(
-      { channel: "lark", chat: "oc_g", to: "main" },
-      deps(() => {})
+      { channel: "lark", chat: "oc_dm", to: "main" },
+      deps(() => ({ ok: false, error: "a direct message cannot be linked" }))
     );
     expect(code).toBe(1);
+    expect(err.mock.calls[0][0]).toContain("a direct message cannot be linked");
   });
 
-  it("unlink waits for the link to be gone", async () => {
+  it("fails when the daemon never answers", async () => {
+    saveSession("main", meta("oc_main"));
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const code = await linkCommand({ channel: "lark", chat: "oc_g", to: "main" }, deps(() => undefined));
+    expect(code).toBe(1);
+    expect(err.mock.calls[0][0]).toContain("did not answer");
+  });
+
+  it("unlink asks the daemon for a linked chat", async () => {
     saveSession("main", meta("oc_main"));
     saveSession("g", meta("oc_g", { linkTo: "main" }));
     vi.spyOn(console, "log").mockImplementation(() => {});
-    const code = await unlinkCommand(
-      { channel: "lark", chat: "oc_g" },
-      deps(() => {
-        const m = loadSession("g")!;
-        delete m.linkTo;
-        saveSession("g", m);
-      })
-    );
-    expect(code).toBe(0);
+    const d = deps(() => ({ ok: true }));
+    expect(await unlinkCommand({ channel: "lark", chat: "oc_g" }, d)).toBe(0);
+    expect(d.asked).toEqual(["unlink_chat"]);
+  });
+});
+
+describe("review fixes", () => {
+  it("a thread's session cannot be a target", () => {
+    saveSession("thread", meta("oc_x", { threadId: "omt_1" }));
+    const res = checkLink(listSessions(), "lark", "oc_a", "thread");
+    expect(res.ok).toBe(false);
+  });
+
+  it("a direct message the daemon learns of from the channel is refused", () => {
+    saveSession("main", meta("oc_main"));
+    const { mgr } = newManager();
+    expect(mgr.link("lark", "oc_dm", "main", "p2p")).toEqual({
+      ok: false,
+      error: "a direct message cannot be linked",
+    });
+    expect(findSessionId("lark", "oc_dm")).toBeFalsy();
+  });
+
+  it("a reply into one chat takes only that chat's acks", () => {
+    saveSession("main", meta("oc_main"));
+    const { mgr } = newManager();
+    connect(mgr, "main");
+    mgr.trackPendingReaction("main", "om_own", "r0");
+    mgr.trackPendingReaction("main", "om_a", "r1", "oc_a");
+    mgr.trackPendingReaction("main", "om_b", "r2", "oc_b");
+
+    expect(mgr.takePendingReactions("main", "oc_a").map((p) => p.messageId)).toEqual(["om_a"]);
+    expect(mgr.takePendingReactions("main", "oc_main").map((p) => p.messageId)).toEqual(["om_own"]);
+    // Silence goes to no chat, and settles whatever is left.
+    expect(mgr.takePendingReactions("main").map((p) => p.messageId)).toEqual(["om_b"]);
+  });
+
+  it("linking stops the chat's thread sessions too", () => {
+    saveSession("main", meta("oc_main"));
+    saveSession("g", meta("oc_g"));
+    saveSession("gt", meta("oc_g", { threadId: "omt_1" }));
+    const { mgr } = newManager();
+    mgr.link("lark", "oc_g", "main");
+    expect((mgr as any).killTmux).toHaveBeenCalledWith("gt");
   });
 });
 

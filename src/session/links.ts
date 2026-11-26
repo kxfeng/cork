@@ -12,7 +12,8 @@ import type { SessionMeta } from "./store.js";
  *
  * One level only. A linked chat cannot be a target, a target cannot itself be
  * linked, and a direct message is never linked: it is the place an owner talks
- * to the session that handles the linked chats. Both ends are on the same
+ * to the session that handles the linked chats. A target is a chat's own
+ * session, never one of its threads'. Both ends are on the same
  * channel, so a reply always leaves through the channel the chat lives on.
  *
  * The checks are here, apart from the manager, because the CLI runs them
@@ -50,6 +51,12 @@ export function checkLink(
 ): LinkCheck {
   const target = records.find((r) => r.key === to);
   if (!target) return { ok: false, error: `no session ${to}` };
+  // A thread's session cannot be a target: a thread record never carries a
+  // link, so its chat could be linked away while it kept serving others —
+  // two levels after all.
+  if (target.meta.threadId) {
+    return { ok: false, error: `session ${to} is a thread's; link to a chat's own session` };
+  }
   if (target.meta.linkTo) {
     return { ok: false, error: `session ${to} belongs to a chat that is itself linked` };
   }

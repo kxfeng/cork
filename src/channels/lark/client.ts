@@ -345,6 +345,21 @@ export async function getChatName(
   return "";
 }
 
+/** "p2p" or "group" as Lark reports the chat, or undefined when it cannot be read. */
+export async function getChatMode(
+  client: lark.Client,
+  chatId: string
+): Promise<"p2p" | "group" | undefined> {
+  try {
+    const res = await client.im.chat.get({ path: { chat_id: chatId } });
+    const mode = res.code === 0 ? res.data?.chat_mode : undefined;
+    return mode === "p2p" ? "p2p" : mode ? "group" : undefined;
+  } catch (err) {
+    logger.debug("failed to get chat mode", { err, chatId });
+    return undefined;
+  }
+}
+
 // Lark's code for an app missing the scope an API needs.
 const MISSING_SCOPE_CODE = 99991672;
 

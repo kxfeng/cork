@@ -170,13 +170,18 @@ answers in it through the reply tool's `chatId`.
   holding only its settings. Its threads follow it; they have no records.
 - **One level**: a linked chat cannot be a target, a chat others are linked to
   cannot be linked, a direct message is never linked (it is where the owner
-  talks to the session handling the others), and both ends are on the same
-  channel. Rules in `src/session/links.ts`, checked by the CLI against the
-  records on disk and again by the daemon.
+  talks to the session handling the others), a target is a chat's own session
+  and never a thread's (a thread record carries no link, so its chat could be
+  linked away under it), and both ends are on the same channel. Rules in
+  `src/session/links.ts`, checked by the CLI against the records on disk and
+  again by the daemon — which also asks the channel whether a chat it has no
+  record of is a direct message, since the id does not say.
 - **Delivery**: a message from a linked chat updates the chat's own record
   (activity, preview, name) and is delivered to the target, which is woken if
   stopped. Its tag carries the source `chatId` and `chatName`. The ack emoji is
-  held by the target and removed from the message in its own chat. No slash
+  held by the target and removed from the message in its own chat; a reply
+  into one chat takes only that chat's acks — another linked chat still waiting
+  keeps its own — while an empty reply, which goes to no chat, takes them all. No slash
   command runs in a linked chat — an owner's included; it all reaches the
   target as text. A thread message is never seeded as a new thread.
 - **Replies**: the reply tool takes an optional `chatId`; absent, the reply goes
@@ -186,10 +191,14 @@ answers in it through the reply tool's `chatId`.
   message came from, and looks up a quote it does not remember when the reply
   is for another chat. Anything else is `send error`.
 - **Changing links**: `cork link` / `cork unlink` (§4.5b). Linking stops the
-  chat's own Claude if it runs and starts the target; unlinking clears `linkTo`
+  chat's own Claude and its threads' if they run, and starts the target; unlinking clears `linkTo`
   and starts the chat's own session — the one it had, so the same Claude
   conversation resumes. A link whose target record is gone is dropped on the
   chat's next message, which then goes to its own session.
+- **Keeping chats apart** is the model's: one session sees every chat linked to
+  it, so a guest in one chat can ask what was said in another. The channel
+  instructions and the cork skill tell it not to carry one chat's content into
+  another; nothing in cork enforces it. Whoever links a chat should know that.
 - **Handover** is not cork's: the session taking a chat over reads its history,
   and an agent that knows something the history does not tell it with
   SendMessage. The cork skill says how a session treats linked chats.
@@ -450,9 +459,10 @@ Link a chat to a session, or give a linked chat its own session again (§2.6).
 `--chat` is the chat's id on its channel — it needs no session, and the bot
 need not be in it yet; `--to` is a cork session id (`$CORK_SESSION_KEY` for the
 caller's own). The CLI checks the rules against the records on disk and prints
-the reason when refused, then enqueues `link_chat` / `unlink_chat` and waits up
-to 10 s for the record to change, since the spool carries nothing back; exit 0
-only when it has. They are meant for the model, asked by the owner in words —
+the reason when refused, then enqueues `link_chat` / `unlink_chat` with a result
+id and waits up to 15 s for the daemon's answer in `spool/results/<id>.json`
+(the spool otherwise carries nothing back); exit 0 only when it says done, and
+its reason when it refuses. They are meant for the model, asked by the owner in words —
 there is no chat command for them.
 
 ### 4.6 `cork migrate-sessions`

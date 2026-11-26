@@ -171,3 +171,54 @@ function parseCommand(raw: string): SpoolCommand | undefined {
     return undefined;
   }
 }
+
+/**
+ * An answer to one command, for a CLI that waits on it.
+ *
+ * The spool runs one way, so a command whose caller needs the outcome — the
+ * model running `cork link` must know why it was refused — names a result id,
+ * and the daemon leaves its answer in `results/<id>.json` for the caller to
+ * pick up. The directory sits under the spool, where the watcher, which reads
+ * only top-level files, does not see it. The id is a uuid and nothing else,
+ * so a command cannot point the daemon at a path of its choosing.
+ */
+const RESULT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function resultPath(id: string, dir: string): string {
+  return path.join(dir, "results", `${id}.json`);
+}
+
+export function newResultId(): string {
+  return uuidv4();
+}
+
+export function writeCommandResult(
+  id: unknown,
+  result: { ok: boolean; error?: string },
+  dir: string = paths.spoolDir
+): void {
+  if (typeof id !== "string" || !RESULT_ID_RE.test(id)) return;
+  try {
+    const file = resultPath(id, dir);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(result));
+    fs.renameSync(`${file}.tmp`, file);
+  } catch (err) {
+    logger.warn("could not write command result", { id, err });
+  }
+}
+
+/** The daemon's answer, once there is one; removed as it is read. */
+export function takeCommandResult(
+  id: string,
+  dir: string = paths.spoolDir
+): { ok: boolean; error?: string } | undefined {
+  const file = resultPath(id, dir);
+  try {
+    const result = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.rmSync(file, { force: true });
+    return result;
+  } catch {
+    return undefined;
+  }
+}

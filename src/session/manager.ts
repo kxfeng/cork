@@ -13,6 +13,7 @@ import {
   deleteSession,
   listSessions,
   findSessionId,
+  findChatSessionIds,
   LOCAL_CHANNEL,
   type SessionMeta,
 } from "./store.js";
@@ -1100,13 +1101,21 @@ export class SessionManager extends EventEmitter {
    * running is stopped, since nothing reaches it any more. The target is
    * started, so a message sent to it next finds it up.
    */
-  link(channel: string, chatId: string, to: string): LinkCheck {
+  link(
+    channel: string,
+    chatId: string,
+    to: string,
+    chatType: "p2p" | "group" = "group"
+  ): LinkCheck {
+    // A chat with no record says nothing about being a direct message; the
+    // caller, which can ask the channel, says so instead.
+    if (chatType === "p2p") return { ok: false, error: "a direct message cannot be linked" };
     const check = checkLink(this.allRecords(), channel, chatId, to);
     if (!check.ok) return check;
     const session = this.ensureSession({
       channel,
       chatId,
-      chatType: "group",
+      chatType,
       messageId: "",
       senderId: "",
       text: "",
@@ -1114,6 +1123,8 @@ export class SessionManager extends EventEmitter {
     session.meta.linkTo = to;
     saveSession(session.key, session.meta);
     // Whatever state memory says: a pane can outlive what this daemon knows.
+    // Its threads' too — nothing reaches them any more either.
+    for (const key of findChatSessionIds(channel, chatId)) this.stopSessionByKey(key);
     this.stopSessionByKey(session.key);
     logger.info("linked chat", { channel, chatId, key: session.key, to });
     this.startSessionByKey(to);
@@ -1150,10 +1161,20 @@ export class SessionManager extends EventEmitter {
    * ack, leaving the acknowledged message wearing one and an ignored message
    * clean.
    */
-  takePendingReactions(key: string): PendingReaction[] {
+  takePendingReactions(key: string, chatId?: string): PendingReaction[] {
     const session = this.sessions.get(key);
     if (!session) return [];
-    return session.pendingReactions.splice(0);
+    if (chatId === undefined) return session.pendingReactions.splice(0);
+    // A reply into one chat says nothing about another linked chat's backlog:
+    // only that chat's acks come off.
+    const own = session.meta.chatId;
+    const taken: PendingReaction[] = [];
+    session.pendingReactions = session.pendingReactions.filter((p) => {
+      if ((p.chatId ?? own) !== chatId) return true;
+      taken.push(p);
+      return false;
+    });
+    return taken;
   }
 
   /**

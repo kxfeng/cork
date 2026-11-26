@@ -17,6 +17,7 @@ import {
   addReaction as larkAddReaction,
   removeReaction as larkRemoveReaction,
   getChatName as larkGetChatName,
+  getChatMode as larkGetChatMode,
   chatMembership as larkChatMembership,
   fetchSubMessages as larkFetchSubMessages,
   fetchMessage as larkFetchMessage,
@@ -487,6 +488,10 @@ export class LarkChannel implements Channel {
 
   async fetchMessage(messageId: string): Promise<FetchedMessage | null> {
     return larkFetchMessage(this.client, messageId);
+  }
+
+  async chatType(chatId: string): Promise<"p2p" | "group" | undefined> {
+    return larkGetChatMode(this.client, chatId);
   }
 
   async messageChatId(messageId: string): Promise<string | undefined> {

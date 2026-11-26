@@ -178,4 +178,7 @@ export interface Channel {
    * delivered itself can be quoted outside a session's own chat.
    */
   messageChatId?(messageId: string): Promise<string | undefined>;
+  /** Whether a chat is a direct message or a group, or undefined when it
+   * cannot be told. A chat id alone does not say. */
+  chatType?(chatId: string): Promise<"p2p" | "group" | undefined>;
 }

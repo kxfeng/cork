@@ -3,7 +3,7 @@ import { MessageRouter } from "../dispatcher/router.js";
 import type { CorkConfig } from "../config/schema.js";
 import { ensureDirs } from "../config/loader.js";
 import { UdsServer, type ReplyMessage, type CommandMessage } from "./uds-server.js";
-import { CommandSpool, type SpoolCommand } from "./command-spool.js";
+import { CommandSpool, writeCommandResult, type SpoolCommand } from "./command-spool.js";
 import { writeSkills } from "../skills/index.js";
 import { paths } from "../config/paths.js";
 import { ensureCorkTmuxServer } from "../session/tmux.js";
@@ -189,7 +189,7 @@ export class CorkDaemon {
         break;
       case "link_chat":
       case "unlink_chat":
-        this.handleLink(command.cmd, command.args);
+        await this.handleLink(command.cmd, command.args);
         break;
       default:
         logger.warn("unknown spool command", { cmd: command.cmd });
@@ -201,16 +201,30 @@ export class CorkDaemon {
    * records on disk and waits for the record to change, so a refusal here —
    * something changed in between — shows there as the change never landing.
    */
-  private handleLink(cmd: string, args: Record<string, unknown>): void {
+  private async handleLink(cmd: string, args: Record<string, unknown>): Promise<void> {
     const channel = typeof args.channel === "string" ? args.channel : "lark";
     const chatId = typeof args.chatId === "string" ? args.chatId : "";
     const to = typeof args.to === "string" ? args.to : "";
+    const answer = (res: { ok: boolean; error?: string }) =>
+      writeCommandResult(args.resultId, res);
     if (!chatId || (cmd === "link_chat" && !to)) {
       logger.warn("link command missing arguments", { cmd, args });
+      answer({ ok: false, error: "missing arguments" });
       return;
     }
     const mgr = this.router.sessionManager;
-    const res = cmd === "link_chat" ? mgr.link(channel, chatId, to) : mgr.unlink(channel, chatId);
+    let res;
+    if (cmd === "link_chat") {
+      // A chat cork has no record of could be a direct message — its id does
+      // not say — so the channel is asked before one is linked.
+      const known = mgr.sessionKeyFor(channel, chatId);
+      const adapter = this.channels.find((c) => c.name === channel);
+      const type = known ? undefined : await adapter?.chatType?.(chatId).catch(() => undefined);
+      res = mgr.link(channel, chatId, to, type ?? "group");
+    } else {
+      res = mgr.unlink(channel, chatId);
+    }
+    answer(res);
     if (!res.ok) {
       logger.warn("link command refused", { cmd, chatId, to, error: res.error });
       return;
@@ -332,9 +346,12 @@ export class CorkDaemon {
    * Best-effort: a reaction that cannot be removed is already gone from the
    * queue, so a failure costs one stale emoji, never a retry loop.
    */
-  private clearAcks(sessionKey: string, chatId: string, channel: Channel): void {
+  /** `chatId` set: only that chat's acks — the chat a reply went to. Unset:
+   * all of them, for a reply that chose silence and so went to no chat. */
+  private clearAcks(sessionKey: string, chatId: string, channel: Channel, only?: string): void {
     for (const pending of this.router.sessionManager.takePendingReactions(
-      sessionKey
+      sessionKey,
+      only
     )) {
       channel
         .removeReaction(pending.chatId ?? chatId, pending.messageId, pending.reactionId)
@@ -432,7 +449,7 @@ export class CorkDaemon {
         // Everything acked so far, not just the oldest one: see
         // takePendingReactions for why a reply cannot name the message it
         // answers, and why speaking at all settles the whole backlog.
-        this.clearAcks(sessionKey, ownChat, channel);
+        this.clearAcks(sessionKey, ownChat, channel, chatId);
         // No id back means nothing went out: the text was empty and every
         // attachment failed, each already logged by the channel.
         if (!res?.messageId) logger.error("reply sent nothing", { sessionKey, channel: channel.name });
