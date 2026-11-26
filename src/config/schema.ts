@@ -126,7 +126,8 @@ export interface LarkChannelConfig extends ChannelToggle {
    * When not false (the default), everyone let in by allows — channel-wide,
    * `"*"` or `/allow` — is served only in a group that has an owner in it:
    * never in a DM, and not in a chat no owner is watching. Membership is
-   * cached per chat, refreshed in the background every 15 minutes. Needs the
+   * cached per chat for 15 minutes; past that, the next message waits for a
+   * fresh answer, and goes by allows alone when Lark gives none. Needs the
    * app's im:chat.members:read scope; without it allows alone decides.
    */
   allowsRequireOwnerInGroup?: boolean;

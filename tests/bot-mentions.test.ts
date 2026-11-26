@@ -323,7 +323,7 @@ describe("a message from an allowed bot", () => {
       expect(notices).toHaveLength(1);
     });
 
-    it("answers from an expired entry and refreshes it behind the message", async () => {
+    it("asks Lark again before answering from an expired entry", async () => {
       let answer = owned;
       const { fn, dispatched, lookups } = makeCtx(undefined, {}, () => answer);
       await fn(event("e1", "bot", COKO, "text", text, "oc_stale"));
@@ -331,19 +331,20 @@ describe("a message from an allowed bot", () => {
       vi.setSystemTime(Date.now() + 16 * 60_000);
       await fn(event("e2", "bot", COKO, "text", text, "oc_stale"));
       await fn(event("e3", "bot", COKO, "text", text, "oc_stale"));
-      expect(dispatched.map((m) => m.messageId)).toEqual(["om_bm_e1", "om_bm_e2"]);
+      expect(dispatched.map((m) => m.messageId)).toEqual(["om_bm_e1"]);
       expect(lookups).toEqual(["oc_stale", "oc_stale"]);
     });
 
-    it("keeps an expired entry when its refresh fails", async () => {
+    it("lets allows decide when the refresh fails, and asks again next time", async () => {
       let answer: { hasAny: boolean; members: number } | undefined = { hasAny: false, members: 2 };
       const { fn, dispatched, lookups } = makeCtx(undefined, {}, () => answer);
       await fn(event("k1", "bot", COKO, "text", text, "oc_keep"));
       answer = undefined;
       vi.setSystemTime(Date.now() + 16 * 60_000);
       await fn(event("k2", "bot", COKO, "text", text, "oc_keep"));
+      answer = { hasAny: false, members: 2 };
       await fn(event("k3", "bot", COKO, "text", text, "oc_keep"));
-      expect(dispatched).toHaveLength(0);
+      expect(dispatched.map((m) => m.messageId)).toEqual(["om_bm_k2"]);
       expect(lookups).toEqual(["oc_keep", "oc_keep", "oc_keep"]);
     });
 

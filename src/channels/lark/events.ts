@@ -224,8 +224,8 @@ function mentionRefs(
  * on the allows list (`"*"` is anyone), or someone `/allow` let into this
  * chat. Unless allowsRequireOwnerInGroup is off, the last two only in a group,
  * one an owner is in, and `"*"` only in one of fewer than
- * allowsAnyoneMaxMembers — as far as anyone has been able to tell: with no
- * answer from Lark yet, allows alone decides. Only owners may also command
+ * allowsAnyoneMaxMembers — as far as Lark says: when it does not answer,
+ * allows alone decides. Only owners may also command
  * it — see IncomingMessage.fromOwner.
  */
 async function isAdmitted(
@@ -248,20 +248,25 @@ async function isAdmitted(
   return named || owners.members < (config.allowsAnyoneMaxMembers ?? 100);
 }
 
-// chat_id -> its owner membership and when that was asked. An entry is used
-// however old it is; past the TTL it is refreshed in the background, and a
-// failed refresh leaves it as it was. Only a chat's first message waits.
+// chat_id -> its owner membership and when that was asked. Within the TTL an
+// entry answers; past it the message waits for Lark again, so an owner who
+// left is noticed by the first message after, not the one after that. When
+// Lark does not answer, the message goes by allows alone and the entry is
+// asked about again next time. Messages arriving together share one request.
 const chatOwnersCache = new Map<string, { hasAny: boolean; members: number; at: number }>();
-const chatOwnersRefreshing = new Set<string>();
+const chatOwnersRefreshing = new Map<string, Promise<{ hasAny: boolean; members: number } | undefined>>();
 const CHAT_OWNERS_TTL_MS = 15 * 60 * 1000;
 
-/** A chat's owner membership, or undefined when Lark has never said. */
+/** A chat's owner membership, or undefined when Lark did not say. */
 async function chatOwners(
   ctx: LarkEventContext,
   chatId: string
 ): Promise<{ hasAny: boolean; members: number } | undefined> {
-  const refresh = async () => {
-    chatOwnersRefreshing.add(chatId);
+  const cached = chatOwnersCache.get(chatId);
+  if (cached && Date.now() - cached.at < CHAT_OWNERS_TTL_MS) return cached;
+  const inFlight = chatOwnersRefreshing.get(chatId);
+  if (inFlight) return inFlight;
+  const ask = (async () => {
     try {
       const got = await ctx.channel.chatOwners(chatId);
       if (got === "denied") {
@@ -270,16 +275,14 @@ async function chatOwners(
       }
       if (got) chatOwnersCache.set(chatId, { ...got, at: Date.now() });
       return got;
+    } catch {
+      return undefined;
     } finally {
       chatOwnersRefreshing.delete(chatId);
     }
-  };
-  const cached = chatOwnersCache.get(chatId);
-  if (!cached) return refresh();
-  if (Date.now() - cached.at >= CHAT_OWNERS_TTL_MS && !chatOwnersRefreshing.has(chatId)) {
-    refresh().catch(() => {});
-  }
-  return cached;
+  })();
+  chatOwnersRefreshing.set(chatId, ask);
+  return ask;
 }
 
 /**
