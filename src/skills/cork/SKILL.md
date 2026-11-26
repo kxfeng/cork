@@ -100,6 +100,8 @@ Rules that will otherwise bite:
 
 - `cork send --chat <id> --channel <ch> --text <text> [--at <open_id>]` — post
   into any chat, including one that was just created.
+- `cork allow|disallow --chat <id> <open_id|*>...` — who may talk to the bot
+  in that chat (not command it), live without a restart; posts nothing.
 - `cork session create --chat <id> --channel <ch> [--workspace <dir>]
   [--chatName <name>] [--ownerNotices true|false] [--mentionRequired false]` — warm
   a Claude session for a chat. Settings are named as in the session's

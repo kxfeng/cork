@@ -12,7 +12,7 @@ export interface LinkDeps {
   timeoutMs: number;
 }
 
-const defaultDeps: LinkDeps = {
+export const defaultDeps: LinkDeps = {
   records: listSessions,
   enqueue: enqueueCommand,
   result: takeCommandResult,
@@ -29,7 +29,7 @@ const POLL_MS = 200;
  * refusals need no daemon at all; the daemon checks again (and asks the
  * channel whether a chat it has never seen is a direct message).
  */
-async function ask(
+export async function ask(
   deps: LinkDeps,
   cmd: string,
   args: Record<string, unknown>
@@ -45,7 +45,7 @@ async function ask(
   return undefined;
 }
 
-const NO_ANSWER = "cork did not answer — is the daemon running? see ~/.cork/logs/cork.log";
+export const NO_ANSWER = "cork did not answer — is the daemon running? see ~/.cork/logs/cork.log";
 
 function nameOf(records: LinkRecord[], key: string): string {
   const meta = records.find((r) => r.key === key)?.meta;

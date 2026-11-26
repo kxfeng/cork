@@ -56,3 +56,32 @@ describe("link_chat in the daemon", () => {
     expect(link).toHaveBeenCalled();
   });
 });
+
+describe("chat_allows in the daemon", () => {
+  function allowsDaemon(change: unknown) {
+    const d = Object.create(CorkDaemon.prototype) as any;
+    const updateChatAllows = vi.fn(() => change);
+    const sendReply = vi.fn();
+    d.router = { sessionManager: { updateChatAllows } };
+    d.channels = [{ name: "lark", admitsEverywhere: (id: string) => id === "ou_owner", sendReply }];
+    return { d, updateChatAllows, sendReply };
+  }
+
+  it("changes the chat's allows and answers with what changed, posting nothing", () => {
+    written.length = 0;
+    const change = { added: ["*"], removed: [], unchanged: [] };
+    const { d, updateChatAllows, sendReply } = allowsDaemon(change);
+    d.handleChatAllows({ channel: "lark", chatId: "oc_r", add: ["*"], resultId: "r" });
+    expect(updateChatAllows).toHaveBeenCalledWith("lark", "oc_r", ["*"], [], expect.any(Function));
+    expect(written[0].res).toEqual({ ok: true, ...change });
+    expect(sendReply).not.toHaveBeenCalled();
+  });
+
+  it("refuses a chat cork has no record of", () => {
+    written.length = 0;
+    const { d } = allowsDaemon(undefined);
+    d.handleChatAllows({ channel: "lark", chatId: "oc_none", remove: ["ou_a"], resultId: "r" });
+    expect(written[0].res.ok).toBe(false);
+    expect(written[0].res.error).toContain("no record");
+  });
+});

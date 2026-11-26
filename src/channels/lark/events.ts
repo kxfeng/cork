@@ -237,8 +237,10 @@ async function isAdmitted(
   const config = ctx.config;
   if (isOwner(senderId, config.owners)) return true;
   const allows = config.allows ?? [];
-  const named = allows.includes(senderId) || (ctx.dispatcher.getAllows?.("lark", chatId) ?? []).includes(senderId);
-  if (!named && !allows.includes("*")) return false;
+  const chatAllows = ctx.dispatcher.getAllows?.("lark", chatId) ?? [];
+  const named = allows.includes(senderId) || chatAllows.includes(senderId);
+  // `"*"` in a chat's own list opens that chat alone, under the same rules.
+  if (!named && !allows.includes("*") && !chatAllows.includes("*")) return false;
   if (config.allowsRequireOwnerInGroup === false) return true;
   if (chatType !== "group") return false;
   const owners = await chatOwners(ctx, chatId);

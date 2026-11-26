@@ -348,3 +348,25 @@ describe("the primary owner a session is told about", () => {
     expect(ownerless.botIdentity()).toEqual({ name: "CoKo", openId: "ou_self" });
   });
 });
+
+describe("SessionManager.updateChatAllows", () => {
+  it("changes a chat named by id, and only one cork already has a record of", async () => {
+    const { mgr, admitted } = await setup();
+    expect(mgr.updateChatAllows("lark", "oc_none", ["*"], [], admitted)).toBeUndefined();
+    mgr.ensureSession(msg("oc_c"));
+    const change = mgr.updateChatAllows("lark", "oc_c", ["*", "ou_aitask", "ou_global"], [], admitted);
+    expect(change).toEqual({ added: ["*", "ou_aitask"], removed: [], unchanged: ["ou_global"] });
+    expect(mgr.getAllows("lark", "oc_c")).toEqual(["*", "ou_aitask"]);
+    mgr.updateChatAllows("lark", "oc_c", [], ["*"], admitted);
+    expect(mgr.getAllows("lark", "oc_c")).toEqual(["ou_aitask"]);
+  });
+
+  it("is written to the record, so it outlives a restart", async () => {
+    const { mgr, admitted } = await setup();
+    mgr.ensureSession(msg("oc_d"));
+    mgr.updateChatAllows("lark", "oc_d", ["ou_aitask"], [], admitted);
+    const { SessionManager } = await import("../src/session/manager.js");
+    const { loadConfig } = await import("../src/config/loader.js");
+    expect(new SessionManager(loadConfig()).getAllows("lark", "oc_d")).toEqual(["ou_aitask"]);
+  });
+});

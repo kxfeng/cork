@@ -191,6 +191,9 @@ export class CorkDaemon {
       case "unlink_chat":
         await this.handleLink(command.cmd, command.args);
         break;
+      case "chat_allows":
+        this.handleChatAllows(command.args);
+        break;
       default:
         logger.warn("unknown spool command", { cmd: command.cmd });
     }
@@ -242,6 +245,50 @@ export class CorkDaemon {
     this.fetchChatName(channel, chatId).then((name) => {
       if (name) mgr.setChatName(channel, chatId, name);
     });
+  }
+
+  /**
+   * `cork allow` / `cork disallow`: a chat's own allows, live on its next
+   * message. Nothing is posted to the chat; cork.log is the record.
+   */
+  private handleChatAllows(args: Record<string, unknown>): void {
+    const channel = typeof args.channel === "string" ? args.channel : "lark";
+    const chatId = typeof args.chatId === "string" ? args.chatId : "";
+    const ids = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : [];
+    const add = ids(args.add);
+    const remove = ids(args.remove);
+    const answer = (res: { ok: boolean; error?: string } & Record<string, unknown>) =>
+      writeCommandResult(args.resultId, res);
+    const adapter = this.channels.find((c) => c.name === channel);
+    if (!adapter?.admitsEverywhere) {
+      answer({ ok: false, error: `allows are not supported on ${channel}` });
+      return;
+    }
+    if (!chatId || (!add.length && !remove.length)) {
+      answer({ ok: false, error: "missing arguments" });
+      return;
+    }
+    const change = this.router.sessionManager.updateChatAllows(
+      channel,
+      chatId,
+      add,
+      remove,
+      adapter.admitsEverywhere.bind(adapter)
+    );
+    if (!change) {
+      answer({ ok: false, error: `cork has no record of ${chatId}: it needs a message there, or \`cork session create\`` });
+      return;
+    }
+    logger.info("chat allows changed from the CLI", {
+      channel,
+      chatId,
+      added: change.added,
+      removed: change.removed,
+      unchanged: change.unchanged,
+      by: typeof args.by === "string" ? args.by : undefined,
+    });
+    answer({ ok: true, ...change });
   }
 
   /**

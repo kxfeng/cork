@@ -137,6 +137,22 @@ program
     process.exit(await unlinkCommand({ channel: opts.channel, chat: opts.chat }));
   });
 
+for (const verb of ["allow", "disallow"] as const) {
+  program
+    .command(`${verb} <ids...>`)
+    .description(
+      verb === "allow"
+        ? "Let open ids (or * for anyone) talk to the bot in one chat, live without a restart"
+        : "Take open ids (or *) back off one chat's allows"
+    )
+    .requiredOption("--chat <chatId>", "Chat whose allows to change (its own record, even if linked)")
+    .option("--channel <channel>", "Channel the chat belongs to", "lark")
+    .action(async (ids: string[], opts) => {
+      const { allowCommand } = await import("./commands/allow.js");
+      process.exit(await allowCommand(verb, { channel: opts.channel, chat: opts.chat, ids }));
+    });
+}
+
 program
   .command("send")
   .description("Send a message to a chat as the bot (optionally @mentioning)")

@@ -279,6 +279,19 @@ describe("a message from an allowed bot", () => {
       expect(dispatched.map((m) => m.chatId)).toEqual(["oc_star_owned"]);
     });
 
+    it("lets anyone into the one chat whose own allows hold \"*\", under the same rules", async () => {
+      const groups: Record<string, { hasAny: boolean; members: number }> = {
+        oc_cstar_owned: owned,
+        oc_cstar_alone: { hasAny: false, members: 2 },
+        oc_cstar_big: { hasAny: true, members: 100 },
+        oc_cstar_other: owned,
+      };
+      const chatAllows = { oc_cstar_owned: ["*"], oc_cstar_alone: ["*"], oc_cstar_big: ["*"] };
+      const { fn, dispatched } = makeCtx({}, chatAllows, (c) => groups[c]);
+      for (const c of Object.keys(groups)) await fn(event(c, "user", "ou_anyone", "text", text, c));
+      expect(dispatched.map((m) => m.chatId)).toEqual(["oc_cstar_owned"]);
+    });
+
     it("takes the size limit from the config", async () => {
       const { fn, dispatched } = makeCtx({ allows: ["*"], allowsAnyoneMaxMembers: 3 }, {}, () => ({ hasAny: true, members: 3 }));
       await fn(event("cap", "user", "ou_anyone", "text", text, "oc_cap"));

@@ -909,6 +909,40 @@ export class SessionManager extends EventEmitter {
     admitted: (id: string) => boolean
   ): AllowsChange {
     const session = this.ensureSession({ ...message, threadId: undefined });
+    return this.changeAllows(session, add, remove, admitted);
+  }
+
+  /**
+   * updateAllows for `cork allow` / `cork disallow`: the chat named by id, which
+   * must have a record already — there is no message to make one from. A linked
+   * chat's own record is the one changed, since admission reads the chat a
+   * message arrives in.
+   */
+  updateChatAllows(
+    channel: string,
+    chatId: string,
+    add: string[],
+    remove: string[],
+    admitted: (id: string) => boolean
+  ): AllowsChange | undefined {
+    const key = this.keyFor(channel, chatId);
+    const meta = key ? loadSession(key) : null;
+    if (!key || !meta) return undefined;
+    const session = this.sessions.get(key) ?? this.ensureSession({
+      channel,
+      chatId,
+      chatType: meta.chatType,
+      chatName: meta.chatName,
+    } as IncomingMessage);
+    return this.changeAllows(session, add, remove, admitted);
+  }
+
+  private changeAllows(
+    session: ActiveSession,
+    add: string[],
+    remove: string[],
+    admitted: (id: string) => boolean
+  ): AllowsChange {
     const allows = [...(session.meta.allows ?? [])];
     const change: AllowsChange = { added: [], removed: [], unchanged: [] };
     for (const id of add) {
