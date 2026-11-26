@@ -493,7 +493,15 @@ async function handleMessageEvent(
     // answer. In a group, only a message that named the bot does: replying to
     // every passing remark would make the bot a nuisance in a chat it was
     // merely invited to.
-    if (chatType === "p2p" || mentioned) {
+    //
+    // Only where the owner hears cork's notices: elsewhere the missing ack
+    // already says the bot is not answering. With no owners configured the
+    // notice is the setup instructions, and no chat has a record yet to ask.
+    const told =
+      ctx.config.owners.length === 0 ||
+      !ctx.dispatcher.ownerNoticesIn ||
+      ctx.dispatcher.ownerNoticesIn("lark", chatId);
+    if ((chatType === "p2p" || mentioned) && told) {
       // At most one notice per sender per cooldown.
       //
       // The notice is for a person who can act on it, and a person needs to
@@ -559,6 +567,7 @@ async function handleMessageEvent(
       // shown what it actually carries.
       senderType: sender.sender_type,
       ownersConfigured: ctx.config.owners.length,
+      ownerNotices: told,
       noticeSent,
     });
     return;

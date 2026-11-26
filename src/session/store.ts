@@ -73,7 +73,8 @@ export interface SessionMeta {
   /**
    * `true` posts cork's notices meant for the owner to this chat: claude's
    * dialogs (permission prompts, questions, pickers, and their closing),
-   * errors, API errors, autopilot progress, discarded stale messages. A chat
+   * errors, API errors, autopilot progress, discarded stale messages, the
+   * refusal notice to a sender who is not allowed. A chat
    * the bot was merely added to may be a large public group, where they would
    * expose what the session is doing; there, dialogs are answered from cork
    * web and the rest is in cork.log. A record made from a message gets

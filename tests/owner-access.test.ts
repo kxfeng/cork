@@ -23,6 +23,8 @@ function makeCtx(opts: {
   owners: string[];
   mentionRequired?: boolean;
   threadRootFetches?: string[];
+  /** Chats whose record says ownerNotices; omitted = no ownerNoticesIn at all. */
+  ownerNoticeChats?: string[];
 }) {
   const dispatched: Array<Record<string, unknown>> = [];
   const replies: string[] = [];
@@ -65,6 +67,9 @@ function makeCtx(opts: {
         return { ok: true };
       },
       getMentionRequired: () => opts.mentionRequired ?? false,
+      ...(opts.ownerNoticeChats
+        ? { ownerNoticesIn: (_c: string, chatId: string) => opts.ownerNoticeChats!.includes(chatId) }
+        : {}),
     },
   } as never;
   return { ctx, dispatched, replies, replyOpts, fetchedMessages };
@@ -241,6 +246,55 @@ describe("an allowlist with people on it", () => {
     );
     expect(replies).toHaveLength(1);
     expect(replyOpts[0]).toEqual({});
+  });
+});
+
+describe("the refusal notice and ownerNotices", () => {
+  it("is posted in a chat that hears cork's notices", async () => {
+    const { ctx, replies } = makeCtx({ owners: [OWNER], ownerNoticeChats: ["oc_n1"] });
+    await onMessage(ctx)(
+      message({ chatId: "oc_n1", tag: "1", sender: STRANGER, mentionsBot: true })
+    );
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain("only responds to authorized users");
+  });
+
+  it("stays silent elsewhere — a public, linked or unrecorded chat", async () => {
+    // The missing ack already says the bot is not answering; in a public group
+    // the notice is only noise, and a bot on the other side could answer it.
+    const { ctx, dispatched, replies } = makeCtx({ owners: [OWNER], ownerNoticeChats: [] });
+    await onMessage(ctx)(
+      message({ chatId: "oc_n2", tag: "1", sender: STRANGER, mentionsBot: true })
+    );
+    await onMessage(ctx)(
+      message({ chatId: "oc_n3", tag: "1", sender: STRANGER, chatType: "p2p" })
+    );
+    expect(dispatched).toEqual([]);
+    expect(replies).toEqual([]);
+  });
+
+  it("does not spend the cooldown on a notice it did not post", async () => {
+    // Refused silently in a public group, then in the owner's own chat: the
+    // second is the first notice this sender sees, so it goes out.
+    const { ctx, replies } = makeCtx({ owners: [OWNER], ownerNoticeChats: ["oc_n5"] });
+    await onMessage(ctx)(
+      message({ chatId: "oc_n4", tag: "1", sender: STRANGER, mentionsBot: true })
+    );
+    await onMessage(ctx)(
+      message({ chatId: "oc_n5", tag: "1", sender: STRANGER, mentionsBot: true })
+    );
+    expect(replies).toHaveLength(1);
+  });
+
+  it("still gives the setup instructions when no owners are configured", async () => {
+    // No chat has a record yet on a fresh install; gating this would leave the
+    // operator with no way to learn their own id.
+    const { ctx, replies } = makeCtx({ owners: [], ownerNoticeChats: [] });
+    await onMessage(ctx)(
+      message({ chatId: "oc_n6", tag: "1", sender: OWNER, chatType: "p2p" })
+    );
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain("channels.lark.owners");
   });
 });
 
