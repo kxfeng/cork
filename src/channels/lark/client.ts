@@ -352,8 +352,12 @@ export async function getChatMode(
 ): Promise<"p2p" | "group" | undefined> {
   try {
     const res = await client.im.chat.get({ path: { chat_id: chatId } });
-    const mode = res.code === 0 ? res.data?.chat_mode : undefined;
-    return mode === "p2p" ? "p2p" : mode ? "group" : undefined;
+    if (res.code !== 0) return undefined;
+    // A chat the bot is not in comes back with its name and counts only, no
+    // chat_mode. That cannot be a direct message the bot could be linked
+    // from — it is in every one of its own — so it is a group.
+    const mode = res.data?.chat_mode;
+    return mode === "p2p" ? "p2p" : "group";
   } catch (err) {
     logger.debug("failed to get chat mode", { err, chatId });
     return undefined;
