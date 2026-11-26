@@ -71,15 +71,19 @@ export interface SessionMeta {
    */
   keepAlive?: boolean;
   /**
-   * `true` posts claude's dialogs (permission prompts, questions, pickers) to
-   * this chat; otherwise they are neither announced nor reported closed, and
-   * are answered from cork web. A record made from a message gets `false`;
-   * `/new-chat` sets `true` with `cork session create --dialogNotices true`.
-   * Only a chat's own record holds it — a thread follows its chat. Changed by
-   * editing session.json and restarting cork — a running daemon writes the
-   * file back from memory.
+   * `true` posts cork's notices meant for the owner to this chat: claude's
+   * dialogs (permission prompts, questions, pickers, and their closing),
+   * errors, API errors, autopilot progress, discarded stale messages. A chat
+   * the bot was merely added to may be a large public group, where they would
+   * expose what the session is doing; there, dialogs are answered from cork
+   * web and the rest is in cork.log. A record made from a message gets
+   * `false`; `/new-chat` sets `true` with `cork session create --ownerNotices
+   * true`. Only a chat's own record holds it — a thread follows its chat.
+   * Changed by editing session.json and restarting cork — a running daemon
+   * writes the file back from memory. Was `dialogNotices`; loadSession reads
+   * that name too.
    */
-  dialogNotices?: boolean;
+  ownerNotices?: boolean;
   /**
    * Another session's id: this chat's messages go to that session instead, and
    * this record never starts a Claude of its own while it is set. Set by
@@ -139,7 +143,13 @@ function metaPath(id: string): string {
 export function loadSession(id: string): SessionMeta | null {
   if (!validId(id)) return null;
   try {
-    return JSON.parse(fs.readFileSync(metaPath(id), "utf-8")) as SessionMeta;
+    const meta = JSON.parse(fs.readFileSync(metaPath(id), "utf-8"));
+    // The setting's old name, from before it covered more than dialogs.
+    if ("dialogNotices" in meta) {
+      meta.ownerNotices ??= meta.dialogNotices;
+      delete meta.dialogNotices;
+    }
+    return meta as SessionMeta;
   } catch {
     // Missing, unreadable, or half-written — all mean "no usable record".
     return null;

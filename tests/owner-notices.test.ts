@@ -34,9 +34,9 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("dialogNotices in session.json", () => {
+describe("ownerNotices in session.json", () => {
   // A chat shared with other bots is not the place for claude's prompts, so
-  // `dialogNotices: false` leaves the watcher with nothing to watch dialogs by.
+  // `ownerNotices: false` leaves the watcher with nothing to watch dialogs by.
   async function startedWith(extra: Record<string, unknown>) {
     const { mgr } = await makeManager();
     mgr.prepareSession({ channel: "lark", chatId: "oc_d" });
@@ -56,17 +56,17 @@ describe("dialogNotices in session.json", () => {
   // Only a chat that asked for them sees claude's dialogs: one the bot was
   // merely added to may be a large public group.
   it("does not watch for dialogs when the record says nothing", async () => {
-    const w = await startedWith({ dialogNotices: undefined });
+    const w = await startedWith({ ownerNotices: undefined });
     expect(w).toBeDefined();
     expect(w.dialogHooks).toBeUndefined();
   });
 
   it("watches for dialogs when set to true", async () => {
-    expect((await startedWith({ dialogNotices: true })).dialogHooks).toBeDefined();
+    expect((await startedWith({ ownerNotices: true })).dialogHooks).toBeDefined();
   });
 
   it("does not watch for dialogs when set to false", async () => {
-    const w = await startedWith({ dialogNotices: false });
+    const w = await startedWith({ ownerNotices: false });
     expect(w).toBeDefined();
     expect(w.dialogHooks).toBeUndefined();
   });
@@ -74,33 +74,33 @@ describe("dialogNotices in session.json", () => {
   it("writes false into a chat's record made from a message", async () => {
     const { mgr } = await makeManager();
     const s = mgr.ensureSession({ channel: "lark", chatId: "oc_m", chatType: "group", messageId: "om", senderId: "ou", text: "hi" });
-    expect(savedMetaOrMem(mgr, s.key).dialogNotices).toBe(false);
+    expect(savedMetaOrMem(mgr, s.key).ownerNotices).toBe(false);
   });
 
   it("lets a thread follow its chat", async () => {
     const { mgr } = await makeManager();
-    mgr.prepareSession({ channel: "lark", chatId: "oc_t", dialogNotices: true });
+    mgr.prepareSession({ channel: "lark", chatId: "oc_t", ownerNotices: true });
     const chatKey = mgr.sessionKeyFor("lark", "oc_t");
     mgr.stopSessionByKey(chatKey);
     const thread = mgr.ensureSession({ channel: "lark", chatId: "oc_t", threadId: "omt_1", chatType: "group", messageId: "om", senderId: "ou", text: "hi" });
-    expect(thread.meta.dialogNotices).toBeUndefined();
-    expect(mgr.announcesDialogs(thread.meta)).toBe(true);
-    mgr.sessions.get(chatKey).meta.dialogNotices = false;
-    expect(mgr.announcesDialogs(thread.meta)).toBe(false);
+    expect(thread.meta.ownerNotices).toBeUndefined();
+    expect(mgr.announcesToOwner(thread.meta)).toBe(true);
+    mgr.sessions.get(chatKey).meta.ownerNotices = false;
+    expect(mgr.announcesToOwner(thread.meta)).toBe(false);
   });
 
   it("never tells a linked chat", async () => {
     const { mgr } = await makeManager();
-    expect(mgr.announcesDialogs({ channel: "lark", chatId: "oc_l", dialogNotices: true, linkTo: "x" })).toBe(false);
+    expect(mgr.announcesToOwner({ channel: "lark", chatId: "oc_l", ownerNotices: true, linkTo: "x" })).toBe(false);
   });
 
   it("carries the setting across /new", async () => {
     const { mgr } = await makeManager();
-    mgr.prepareSession({ channel: "lark", chatId: "oc_n2", dialogNotices: true });
+    mgr.prepareSession({ channel: "lark", chatId: "oc_n2", ownerNotices: true });
     const key = mgr.sessionKeyFor("lark", "oc_n2");
     mgr.stopSessionByKey(key);
     const meta = mgr.createNewSession("lark", "oc_n2");
-    expect(meta.dialogNotices).toBe(true);
+    expect(meta.ownerNotices).toBe(true);
   });
 });
 
@@ -109,11 +109,11 @@ function savedMetaOrMem(mgr: any, key: string): Record<string, unknown> {
 }
 
 describe("cork session create, as the daemon takes it", () => {
-  it("writes dialogNotices into a session it prepares", async () => {
+  it("writes ownerNotices into a session it prepares", async () => {
     const { mgr } = await makeManager();
-    mgr.prepareSession({ channel: "lark", chatId: "oc_p", dialogNotices: false, chatName: "Review" });
+    mgr.prepareSession({ channel: "lark", chatId: "oc_p", ownerNotices: false, chatName: "Review" });
     const key = mgr.sessionKeyFor("lark", "oc_p");
-    expect(savedMeta(key)).toMatchObject({ dialogNotices: false, chatName: "Review", mentionRequired: true });
+    expect(savedMeta(key)).toMatchObject({ ownerNotices: false, chatName: "Review", mentionRequired: true });
     mgr.sessions.get(key)?.transcriptWatcher?.stop?.();
     const t = mgr.sessions.get(key)?.startingTimer;
     if (t) clearTimeout(t);
@@ -126,14 +126,61 @@ describe("cork session create, as the daemon takes it", () => {
     daemon.router = { sessionManager: { prepareSession: (o: unknown) => prepared.push(o) } };
     daemon.fetchChatName = vi.fn(async () => "Looked Up");
 
-    daemon.handleCreateSession({ channel: "lark", chatId: "oc_n", chatName: "Given", dialogNotices: false });
+    daemon.handleCreateSession({ channel: "lark", chatId: "oc_n", chatName: "Given", ownerNotices: false });
     await vi.waitFor(() => expect(prepared).toHaveLength(1));
     expect(daemon.fetchChatName).not.toHaveBeenCalled();
-    expect(prepared[0]).toMatchObject({ chatName: "Given", dialogNotices: false, mentionRequired: undefined });
+    expect(prepared[0]).toMatchObject({ chatName: "Given", ownerNotices: false, mentionRequired: undefined });
 
     daemon.handleCreateSession({ channel: "lark", chatId: "oc_m" });
     await vi.waitFor(() => expect(prepared).toHaveLength(2));
     expect(daemon.fetchChatName).toHaveBeenCalledTimes(1);
     expect(prepared[1]).toMatchObject({ chatName: "Looked Up" });
+  });
+});
+
+describe("ownerNotices beyond dialogs", () => {
+  it("reads the old name dialogNotices", async () => {
+    const key = "00000000-0000-4000-8000-000000000001";
+    fs.mkdirSync(path.join(dir, "sessions", key), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "sessions", key, "session.json"),
+      JSON.stringify({ sessionId: "s", chatId: "oc_old", chatType: "group", dialogNotices: true })
+    );
+    vi.resetModules();
+    const { loadSession } = await import("../src/session/store.js");
+    const meta = loadSession(key) as any;
+    expect(meta.ownerNotices).toBe(true);
+    expect(meta.dialogNotices).toBeUndefined();
+  });
+
+  it("answers by chat id: off for a linked chat or one with no record", async () => {
+    const { mgr } = await makeManager();
+    mgr.prepareSession({ channel: "lark", chatId: "oc_on", ownerNotices: true });
+    mgr.stopSessionByKey(mgr.sessionKeyFor("lark", "oc_on"));
+    expect(mgr.ownerNoticesIn("lark", "oc_on")).toBe(true);
+    expect(mgr.ownerNoticesIn("lark", "oc_on", "omt_new")).toBe(true);
+    expect(mgr.ownerNoticesIn("lark", "oc_none")).toBe(false);
+    mgr.sessions.get(mgr.sessionKeyFor("lark", "oc_on")).meta.linkTo = "other";
+    expect(mgr.ownerNoticesIn("lark", "oc_on")).toBe(false);
+  });
+
+  it("keeps errors and autopilot notices out of a chat without it", async () => {
+    const { CorkDaemon } = await import("../src/daemon/daemon.js");
+    const sent: string[] = [];
+    const daemon = Object.create(CorkDaemon.prototype) as any;
+    let on = false;
+    daemon.router = {
+      sessionManager: {
+        getSessionByKey: () => ({ key: "k", meta: { chatId: "oc_x", channel: "lark" } }),
+        announcesToOwner: () => on,
+      },
+    };
+    daemon.findChannel = () => ({ sendReply: async (_c: string, t: string) => { sent.push(t); return {}; } });
+    daemon.threadReplyOpts = () => ({});
+    daemon.handleSessionError("k", "boom");
+    expect(sent).toEqual([]);
+    on = true;
+    daemon.handleSessionError("k", "boom");
+    await vi.waitFor(() => expect(sent).toEqual(["⚠️ boom"]));
   });
 });

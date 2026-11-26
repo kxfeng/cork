@@ -88,19 +88,19 @@ export async function sessionList(): Promise<void> {
 
 /**
  * Session settings `cork session create` can set, by their session.json name —
- * `--dialogNotices false` writes `dialogNotices: false`, no renaming in
+ * `--ownerNotices false` writes `ownerNotices: false`, no renaming in
  * between. Only what cork or a skill actually sets is listed; anything else is
  * an unknown option, so a stray `--sessionId` cannot reach the record.
  */
 export const CREATE_SETTINGS = {
   chatName: "string",
-  dialogNotices: "boolean",
+  ownerNotices: "boolean",
   mentionRequired: "boolean",
 } as const;
 
 export type CreateSettings = {
   chatName?: string;
-  dialogNotices?: boolean;
+  ownerNotices?: boolean;
   mentionRequired?: boolean;
 };
 

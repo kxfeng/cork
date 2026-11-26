@@ -63,10 +63,14 @@ export class MessageRouter implements Dispatcher {
       } catch (err) {
         logger.error("error handling message", { err, chatId: message.chatId });
         try {
-          await channel.sendReply(
-            message.chatId,
-            `❌ Internal error: ${(err as Error).message}`
-          );
+          // For the owner only: in a public group it is noise, and the log has it.
+          if (this.ownerNoticesIn(message.channel, message.chatId, message.threadId)) {
+            await channel.sendReply(
+              message.chatId,
+              `❌ Internal error: ${(err as Error).message}`
+            );
+          }
+          // Answered or not, nothing more is coming for this message.
           syncReplied = true;
         } catch {
           logger.error("failed to send error reply");
@@ -74,6 +78,10 @@ export class MessageRouter implements Dispatcher {
       }
     });
     return { syncReplied };
+  }
+
+  ownerNoticesIn(channel: string, chatId: string, threadId?: string): boolean {
+    return this.sessionManager.ownerNoticesIn(channel, chatId, threadId);
   }
 
   resolveSessionKey(channel: string, chatId: string, threadId?: string): string {

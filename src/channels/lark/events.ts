@@ -83,6 +83,11 @@ async function flushStaleNotice(ctx: LarkEventContext, chatId: string): Promise<
   const buf = staleBuffers.get(chatId);
   if (!buf) return;
   staleBuffers.delete(chatId);
+  // For the owner only: a public group has no use for cork's downtime.
+  if (ctx.dispatcher.ownerNoticesIn && !ctx.dispatcher.ownerNoticesIn("lark", chatId)) {
+    logger.info("stale notice not posted: chat has no ownerNotices", { chatId, count: buf.count });
+    return;
+  }
   const text = `⏱️ Discarded ${buf.count} stale message${buf.count > 1 ? "s" : ""} from offline period. Please resend if you still need them.`;
   try {
     await ctx.channel.sendReply(chatId, text);

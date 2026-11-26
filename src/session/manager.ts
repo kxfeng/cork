@@ -1019,7 +1019,7 @@ export class SessionManager extends EventEmitter {
       lastMessagePreview: "",
       claudeSessionStarted: false,
       mentionRequired: true,
-      ...(message.threadId ? {} : { dialogNotices: false }),
+      ...(message.threadId ? {} : { ownerNotices: false }),
     };
 
     session = {
@@ -2621,19 +2621,27 @@ export class SessionManager extends EventEmitter {
    * its next start (see restoreLocalSessions).
    */
   /**
-   * Whether claude's dialogs are posted to this session's chat. Only when its
-   * chat's record says `dialogNotices: true`: a chat the bot was merely added
-   * to may be a large public one, and a prompt there exposes what the session
-   * is doing to everyone in it. A thread follows its chat. A linked chat is
-   * never told — it has no Claude of its own, and its target's dialogs belong
-   * to the target's chat.
+   * Whether cork's notices for the owner (dialogs, errors, autopilot, see
+   * SessionMeta.ownerNotices) go to this session's chat. Only when its chat's
+   * record says `ownerNotices: true`: a chat the bot was merely added to may
+   * be a large public one, and a notice there exposes what the session is
+   * doing to everyone in it. A thread follows its chat. A linked chat is never
+   * told — it has no Claude of its own, and its target's notices belong to the
+   * target's chat.
    */
-  private announcesDialogs(meta: SessionMeta): boolean {
+  announcesToOwner(meta: SessionMeta): boolean {
     const chatKey = meta.threadId
       ? this.keyFor(meta.channel ?? "lark", meta.chatId)
       : undefined;
     const chat = chatKey ? this.sessions.get(chatKey)?.meta ?? loadSession(chatKey) : meta;
-    return !meta.linkTo && !chat?.linkTo && chat?.dialogNotices === true;
+    return !meta.linkTo && !chat?.linkTo && chat?.ownerNotices === true;
+  }
+
+  /** announcesToOwner for a chat (or thread) by id; false for one cork has no record of. */
+  ownerNoticesIn(channel: string, chatId: string, threadId?: string): boolean {
+    const key = this.keyFor(channel, chatId, threadId) ?? this.keyFor(channel, chatId);
+    const meta = key ? this.sessions.get(key)?.meta ?? loadSession(key) : null;
+    return meta ? this.announcesToOwner(meta) : false;
   }
 
   startSessionByKey(key: string, opts: { byUser?: boolean } = {}): boolean {
@@ -2945,7 +2953,7 @@ export class SessionManager extends EventEmitter {
       mentionRequired: true,
       // Who may talk here is about the chat, not the conversation.
       ...(previous?.allows?.length ? { allows: previous.allows } : {}),
-      ...(previous?.dialogNotices !== undefined ? { dialogNotices: previous.dialogNotices } : {}),
+      ...(previous?.ownerNotices !== undefined ? { ownerNotices: previous.ownerNotices } : {}),
     };
 
     saveSession(key, meta);
@@ -2971,7 +2979,7 @@ export class SessionManager extends EventEmitter {
     threadId?: string;
     workspace?: string;
     mentionRequired?: boolean;
-    dialogNotices?: boolean;
+    ownerNotices?: boolean;
     chatName?: string;
   }): void {
     const { channel, chatId, threadId } = opts;
@@ -2998,7 +3006,7 @@ export class SessionManager extends EventEmitter {
         lastMessagePreview: "",
         claudeSessionStarted: false,
         mentionRequired: true,
-        ...(threadId ? {} : { dialogNotices: false }),
+        ...(threadId ? {} : { ownerNotices: false }),
       };
       session = {
         key,
@@ -3021,8 +3029,8 @@ export class SessionManager extends EventEmitter {
     }
     // Read when the pane starts (the dialog watcher is built then), so a
     // change to a session already up takes effect at its next start.
-    if (opts.dialogNotices !== undefined) {
-      session.meta.dialogNotices = opts.dialogNotices;
+    if (opts.ownerNotices !== undefined) {
+      session.meta.ownerNotices = opts.ownerNotices;
     }
     saveSession(key, session.meta);
 
@@ -3343,10 +3351,9 @@ export class SessionManager extends EventEmitter {
       sessionKey: key,
       inject: (text, senderId) =>
         this.dispatchSystemMessage(key, meta.chatId, text, senderId),
-      // Only a chat whose record says `dialogNotices: true` is told about
-      // dialogs; elsewhere they are answered from cork web (see
-      // announcesDialogs).
-      dialog: !this.announcesDialogs(meta) ? undefined : {
+      // Only a chat whose record says `ownerNotices: true` is told about
+      // dialogs; elsewhere they are answered from cork web.
+      dialog: !this.announcesToOwner(meta) ? undefined : {
         // Null while the session is still starting: cork answers claude's own
         // startup dialogs itself (trust, dev-channel, resume), and reporting
         // those would be telling the user about something already handled.

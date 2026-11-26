@@ -101,12 +101,13 @@ Rules that will otherwise bite:
 - `cork send --chat <id> --channel <ch> --text <text> [--at <open_id>]` — post
   into any chat, including one that was just created.
 - `cork session create --chat <id> --channel <ch> [--workspace <dir>]
-  [--chatName <name>] [--dialogNotices true|false] [--mentionRequired false]` — warm
+  [--chatName <name>] [--ownerNotices true|false] [--mentionRequired false]` — warm
   a Claude session for a chat. Settings are named as in the session's
   session.json; one not given keeps its default (a group needs an @mention,
-  dialogs are not posted to the chat, the name is the chat's title). Pass
-  `--dialogNotices true` only for a chat made for the owner's own work, like
-  `/new-chat`'s; in a chat others are in, a dialog exposes what you are doing.
+  cork's notices for the owner — dialogs, errors, autopilot progress — are not
+  posted to the chat, the name is the chat's title). Pass `--ownerNotices true`
+  only for a chat made for the owner's own work, like `/new-chat`'s; in a chat
+  others are in, they expose what you are doing.
 
 Both return immediately; the daemon does the work.
 

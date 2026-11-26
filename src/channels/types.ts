@@ -112,6 +112,8 @@ export interface DispatchResult {
 export interface Dispatcher {
   handleMessage(channel: Channel, message: IncomingMessage): Promise<DispatchResult>;
   resolveSessionKey?(channel: string, chatId: string, threadId?: string): string;
+  /** Whether cork's notices for the owner may be posted in this chat. */
+  ownerNoticesIn?(channel: string, chatId: string, threadId?: string): boolean;
   /** Whether a session record already exists (in memory or on disk) for this
    * chat/thread — used to detect a brand-new thread that needs seeding. */
   sessionExists?(channel: string, chatId: string, threadId?: string): boolean;

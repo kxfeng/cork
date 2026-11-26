@@ -300,8 +300,8 @@ export class CorkDaemon {
           typeof args.mentionRequired === "boolean"
             ? args.mentionRequired
             : undefined,
-        dialogNotices:
-          typeof args.dialogNotices === "boolean" ? args.dialogNotices : undefined,
+        ownerNotices:
+          typeof args.ownerNotices === "boolean" ? args.ownerNotices : undefined,
         chatName,
       });
       logger.info("prepared session", { channel, chatId, chatName });
@@ -526,6 +526,11 @@ export class CorkDaemon {
   private postToSessionChat(sessionKey: string, text: string): void {
     const session = this.router.sessionManager.getSessionByKey(sessionKey);
     if (!session) return;
+    // Errors and autopilot progress are for the owner, not a public group.
+    if (!this.router.sessionManager.announcesToOwner(session.meta)) {
+      logger.info("notice not posted: chat has no ownerNotices", { sessionKey, text: text.slice(0, 120) });
+      return;
+    }
 
     const channel = this.findChannel(session.meta);
     if (!channel) return;

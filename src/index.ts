@@ -95,7 +95,7 @@ session
   .option("--channel <channel>", "Channel the chat belongs to", "lark")
   .option("--workspace <path>", "Workspace dir (defaults to configured)")
   .option("--chatName <name>", "Session name (skips looking the chat title up)")
-  .option("--dialogNotices <bool>", "false keeps claude's dialogs out of the chat")
+  .option("--ownerNotices <bool>", "true posts cork's notices for the owner (dialogs, errors, autopilot) to the chat")
   .option("--mentionRequired <bool>", "false answers a group without an @mention (default true)")
   .action(async (opts) => {
     const { sessionCreate, parseBool } = await import("./commands/session.js");
@@ -105,8 +105,8 @@ session
         chat: opts.chat,
         workspace: opts.workspace,
         chatName: opts.chatName,
-        dialogNotices:
-          opts.dialogNotices === undefined ? undefined : parseBool("dialogNotices", opts.dialogNotices),
+        ownerNotices:
+          opts.ownerNotices === undefined ? undefined : parseBool("ownerNotices", opts.ownerNotices),
         mentionRequired:
           opts.mentionRequired === undefined ? undefined : parseBool("mentionRequired", opts.mentionRequired),
       });

@@ -47,14 +47,14 @@ describe("cork session create", () => {
 
   it("passes settings on under their session.json names", async () => {
     expect(
-      await created({ chatName: "Review", dialogNotices: false, mentionRequired: false })
+      await created({ chatName: "Review", ownerNotices: false, mentionRequired: false })
     ).toEqual({
       cmd: "create_session",
       args: {
         channel: "lark",
         chatId: "oc_z",
         chatName: "Review",
-        dialogNotices: false,
+        ownerNotices: false,
         mentionRequired: false,
       },
     });
@@ -67,9 +67,9 @@ describe("cork session create", () => {
 
   it("takes exactly true or false for a boolean", async () => {
     const { parseBool } = await import("../src/commands/session.js");
-    expect(parseBool("dialogNotices", "false")).toBe(false);
-    expect(parseBool("dialogNotices", "true")).toBe(true);
-    expect(() => parseBool("dialogNotices", "no")).toThrow(/true or false/);
+    expect(parseBool("ownerNotices", "false")).toBe(false);
+    expect(parseBool("ownerNotices", "true")).toBe(true);
+    expect(() => parseBool("ownerNotices", "no")).toThrow(/true or false/);
   });
 });
 
