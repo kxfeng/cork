@@ -60,9 +60,12 @@ function makeWatcher(state: {
   driving: boolean;
   /** ms, or null when nobody is attached to the pane. */
   activity?: number | null;
+  /** Whether the chat wants dialogs; true when left out. */
+  wanted?: boolean;
 }) {
   const said: string[] = [];
   let now = 1_000_000;
+  let reads = 0;
   const w = new TranscriptWatcher({
     workspace: "/tmp/nowhere",
     sessionId: "s",
@@ -71,7 +74,11 @@ function makeWatcher(state: {
     notify: (t) => said.push(t),
     now: () => now,
     dialog: {
-      read: () => state.dialog,
+      wanted: () => state.wanted ?? true,
+      read: () => {
+        reads++;
+        return state.dialog;
+      },
       driving: () => state.driving,
       clientActivity: () => state.activity ?? null,
     },
@@ -81,10 +88,34 @@ function makeWatcher(state: {
     now += advanceMs;
     (w as any).tick();
   };
-  return { said, tick, at: () => now, w };
+  return { said, tick, at: () => now, w, reads: () => reads };
 }
 
 describe("noticing a dialog", () => {
+  it("does not read the screen while the chat does not want dialogs", () => {
+    const state = { dialog: PICKER as Dialog | null, driving: false, activity: null, wanted: false };
+    const { said, tick, reads } = makeWatcher(state);
+    tick();
+    expect(reads()).toBe(0);
+    expect(said).toHaveLength(0);
+    state.wanted = true; // turned on while the pane runs
+    tick();
+    expect(said).toHaveLength(1);
+  });
+
+  it("drops an announced dialog without a closing notice when turned off", () => {
+    const state = { dialog: PICKER as Dialog | null, driving: false, activity: null, wanted: true };
+    const { said, tick } = makeWatcher(state);
+    tick();
+    expect(said).toHaveLength(1);
+    state.wanted = false;
+    tick();
+    state.dialog = null;
+    state.wanted = true;
+    tick();
+    expect(said).toHaveLength(1); // no "Dialog closed" for a dialog the chat stopped hearing about
+  });
+
   it("says so once, not on every tick", () => {
     const state = { dialog: PICKER as Dialog | null, driving: false, activity: null };
     const { said, tick } = makeWatcher(state);

@@ -55,20 +55,35 @@ describe("ownerNotices in session.json", () => {
 
   // Only a chat that asked for them sees claude's dialogs: one the bot was
   // merely added to may be a large public group.
-  it("does not watch for dialogs when the record says nothing", async () => {
+  it("does not want dialogs when the record says nothing", async () => {
     const w = await startedWith({ ownerNotices: undefined });
-    expect(w).toBeDefined();
-    expect(w.dialogHooks).toBeUndefined();
+    expect(w.dialogHooks.wanted()).toBe(false);
   });
 
-  it("watches for dialogs when set to true", async () => {
-    expect((await startedWith({ ownerNotices: true })).dialogHooks).toBeDefined();
+  it("wants dialogs when set to true", async () => {
+    expect((await startedWith({ ownerNotices: true })).dialogHooks.wanted()).toBe(true);
   });
 
-  it("does not watch for dialogs when set to false", async () => {
+  it("does not want dialogs when set to false", async () => {
     const w = await startedWith({ ownerNotices: false });
-    expect(w).toBeDefined();
-    expect(w.dialogHooks).toBeUndefined();
+    expect(w.dialogHooks.wanted()).toBe(false);
+  });
+
+  // `cork session create --ownerNotices` on a pane already running: the
+  // watcher built at its start sees the change on its next poll.
+  it("follows a change made while the pane runs", async () => {
+    const { mgr } = await makeManager();
+    mgr.prepareSession({ channel: "lark", chatId: "oc_live" });
+    const key = mgr.sessionKeyFor("lark", "oc_live");
+    const w = mgr.sessions.get(key).transcriptWatcher;
+    clearTimeout(mgr.sessions.get(key).startingTimer);
+    w.stop();
+    expect(w.dialogHooks.wanted()).toBe(false);
+    mgr.prepareSession({ channel: "lark", chatId: "oc_live", ownerNotices: true });
+    expect(mgr.sessions.get(key).transcriptWatcher).toBe(w); // same pane, same watcher
+    expect(w.dialogHooks.wanted()).toBe(true);
+    mgr.prepareSession({ channel: "lark", chatId: "oc_live", ownerNotices: false });
+    expect(w.dialogHooks.wanted()).toBe(false);
   });
 
   it("writes false into a chat's record made from a message", async () => {

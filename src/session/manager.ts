@@ -3061,8 +3061,7 @@ export class SessionManager extends EventEmitter {
     if (opts.mentionRequired !== undefined) {
       session.meta.mentionRequired = opts.mentionRequired;
     }
-    // Read when the pane starts (the dialog watcher is built then), so a
-    // change to a session already up takes effect at its next start.
+    // Read live, a running pane included: the dialog watcher asks on every poll.
     if (opts.ownerNotices !== undefined) {
       session.meta.ownerNotices = opts.ownerNotices;
     }
@@ -3386,8 +3385,11 @@ export class SessionManager extends EventEmitter {
       inject: (text, senderId) =>
         this.dispatchSystemMessage(key, meta.chatId, text, senderId),
       // Only a chat whose record says `ownerNotices: true` is told about
-      // dialogs; elsewhere they are answered from cork web.
-      dialog: !this.announcesToOwner(meta) ? undefined : {
+      // dialogs; elsewhere they are answered from cork web. Read on every
+      // poll, so `cork session create --ownerNotices` applies to a pane
+      // already running.
+      dialog: {
+        wanted: () => this.announcesToOwner(this.sessions.get(key)?.meta ?? meta),
         // Null while the session is still starting: cork answers claude's own
         // startup dialogs itself (trust, dev-channel, resume), and reporting
         // those would be telling the user about something already handled.

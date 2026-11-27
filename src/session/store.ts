@@ -80,8 +80,9 @@ export interface SessionMeta {
    * web and the rest is in cork.log. A record made from a message gets
    * `false`; `/new-chat` sets `true` with `cork session create --ownerNotices
    * true`. Only a chat's own record holds it — a thread follows its chat.
-   * Changed by editing session.json and restarting cork — a running daemon
-   * writes the file back from memory. Was `dialogNotices`; loadSession reads
+   * Changed live with `cork session create --ownerNotices`, a running pane's
+   * dialogs included; editing session.json needs a cork restart — a running
+   * daemon writes the file back from memory. Was `dialogNotices`; loadSession reads
    * that name too.
    */
   ownerNotices?: boolean;

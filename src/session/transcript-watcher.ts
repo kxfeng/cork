@@ -520,6 +520,12 @@ export interface TranscriptWatcherOptions {
    * than a manager reference so the check can be tested without a terminal.
    */
   dialog?: {
+    /**
+     * Whether the chat wants to hear about dialogs right now. Asked on every
+     * poll, before the screen is read, so a change to the record takes effect
+     * on the next poll rather than the next pane.
+     */
+    wanted(): boolean;
     /** The dialog on screen, or null. Null while the session is still starting. */
     read(): Dialog | null;
     /** Whether cork itself has the dialog open right now. */
@@ -970,6 +976,13 @@ export class TranscriptWatcher {
     // timer that fires a millisecond early would otherwise skip every other one.
     if (now - this.lastDialogCheckAt < DIALOG_POLL_MS * 0.9) return;
     this.lastDialogCheckAt = now;
+
+    // Turned off: forget any dialog already announced without saying it closed
+    // — the chat no longer wants to hear about dialogs at all.
+    if (!hooks.wanted()) {
+      this.dialogHandled();
+      return;
+    }
 
     if (hooks.driving()) return;
 
