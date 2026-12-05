@@ -91,4 +91,23 @@ describe("cork send", () => {
       args: { channel: "lark", chatId: "oc_g", text: "@owner hi", at: ["ou_1"] },
     });
   });
+
+  it("enqueues a Slack message with attachments and no text", async () => {
+    vi.resetModules();
+    const { sendCommand } = await import("../src/commands/send.js");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const attachments = ["image.png", "demo.mp4", "report.pdf"].map((name) => path.join(dir, name));
+    for (const file of attachments) fs.writeFileSync(file, "fixture");
+
+    sendCommand({ channel: "slack", chat: "CDEV", files: attachments });
+
+    const spool = path.join(dir, "spool");
+    const [entry] = fs.readdirSync(spool);
+    expect(JSON.parse(fs.readFileSync(path.join(spool, entry), "utf8"))).toEqual({
+      cmd: "send_message",
+      args: { channel: "slack", chatId: "CDEV", files: attachments },
+    });
+    expect(() => sendCommand({ channel: "slack", chat: "CDEV", files: [dir] })).toThrow(/regular file/);
+    expect(() => sendCommand({ channel: "slack", chat: "CDEV" })).toThrow(/--text or --files/);
+  });
 });

@@ -9,9 +9,8 @@ export interface IncomingMessage {
   senderId: string;
   text: string;
   chatName?: string;
-  /** Lark thread id (omt_…) when the message belongs to a thread. Routes the
-   * message to a per-thread session (`lark_<chatId>_<threadId>`). Absent for
-   * ordinary whole-chat messages. */
+  /** Platform thread ID. Routes the message to a per-thread session. Absent
+   * for ordinary whole-chat messages. */
   threadId?: string;
   /**
    * Id of the message a thread hangs off. Only a message inside a thread has
@@ -91,16 +90,13 @@ export interface ReplyResult {
 }
 
 export interface SendReplyOptions {
-  /** Reply to this specific message (Lark `im.message.reply`) instead of
-   * blasting to the chat. Required to land a reply inside a thread. */
+  /** Quote this platform message. With replyInThread, use it to address its thread. */
   replyToMessageId?: string;
-  /** Ask Lark to place the reply in the message's thread. */
+  /** Place the reply in the existing thread instead of the main chat. */
   replyInThread?: boolean;
   /** Local file paths to upload and send after the text, one message each. */
   files?: string[];
-  /** Open ids to @mention at the head of the message. Lark renders these as real
-   * mentions; other channels ignore them. Used by cork-initiated messages such
-   * as the new-chat greeting. */
+  /** Platform user IDs to @mention at the head of the message where supported. */
   atUserIds?: string[];
 }
 

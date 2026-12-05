@@ -61,6 +61,11 @@ log("subprocess_started", { sockPath });
 // to Lark.
 const channelName = process.env.CORK_CHANNEL_NAME || "lark";
 const platform = channelName.charAt(0).toUpperCase() + channelName.slice(1);
+const slackReplyImages =
+  "For an image between paragraphs in one Slack message, put " +
+  "`![Description](https://example.com/image.png)` on its own line in `text` using a publicly accessible image URL. " +
+  "For local images, videos, and other files, pass their absolute paths in `files`. " +
+  "Cork uploads them as separate attachments after the text.";
 
 // Who this bot is, so the model can tell which @ in a message is addressed to
 // it. Left out entirely when the daemon did not know yet: an empty id would
@@ -123,9 +128,11 @@ const mcp = new Server(
     instructions:
       identity +
       `Messages from ${platform} arrive as <channel source="cork-channel" ...>. ` +
-      "Reply using the cork-channel__reply tool. Reply text supports Markdown, " +
-      "including local images: `![](/abs/path.png)` is uploaded and shown " +
-      "inline. Other files go in `files`.\n\n" +
+      "Reply using the cork-channel__reply tool. Reply text supports Markdown. " +
+      (channelName === "slack"
+        ? slackReplyImages
+        : "A local image referenced as `![](/abs/path.png)` is uploaded and shown inline. Other files go in `files`.") +
+      "\n\n" +
       "Answer what is addressed to you. A group also shows you messages meant " +
       "for someone else — reading one of those and staying out of it is the " +
       "right call, not a failure to respond. And when an exchange has stopped " +
@@ -185,9 +192,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: "reply",
       description:
         `Send a reply message back to the ${platform} chat. ` +
-        "The reply text supports Markdown. To include an image, reference a " +
-        "local file inline as `![](/abs/path.png)` and it is uploaded and shown " +
-        "at that spot. To attach other files, pass their paths in `files`. " +
+        "The reply text supports Markdown. " + (channelName === "slack"
+          ? slackReplyImages + " "
+          : "To include an image, reference a local file inline as `![](/abs/path.png)` " +
+            "and it is uploaded and shown at that spot. To attach other files, pass their paths in `files`. ") +
         "Returns the sent message's id (`sent (message_id: …)`), or `send error` " +
         "if it did not go out.",
       inputSchema: {
@@ -196,10 +204,11 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           text: {
             type: "string",
             description:
-              "The reply text. Markdown is supported. A local image referenced " +
-              "as `![](/abs/path.png)` is uploaded and inlined where it appears; " +
-              "references inside code blocks, remote URLs, and paths that do not " +
-              "exist are left as literal text. Empty with no `files` means you " +
+              "The reply text. Markdown is supported. " + (channelName === "slack"
+                ? slackReplyImages + " "
+                : "A local image referenced as `![](/abs/path.png)` is uploaded and inlined where it appears; " +
+                  "references inside code blocks, remote URLs, and paths that do not exist are left as literal text. ") +
+              "Empty with no `files` means you " +
               "have chosen not to answer: no message reaches the chat, and the " +
               "turn ends there. (Empty with `files` sends just the files.) " +
               "Use it for a message addressed to someone else, or an exchange " +
@@ -209,10 +218,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           files: {
             type: "array",
             items: { type: "string" },
-            description:
-              "Absolute paths of local files to attach. Each is sent as its own " +
-              "message after the text. Use this for documents and other " +
-              "non-image files; images are better inlined via `![](path)`.",
+            description: channelName === "slack"
+              ? "Absolute paths of local images, videos, or other files to attach. Each is sent after the text."
+              : "Absolute paths of local files to attach. Each is sent as its own message after the text. " +
+                "Use this for documents and other non-image files; images are better inlined via `![](path)`.",
           },
           chatId: {
             type: "string",

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { DEFAULT_CONFIG, type CorkConfig } from "../src/config/schema.js";
 
 const testDir = path.join(os.tmpdir(), `cork-test-mention-${process.pid}`);
 
@@ -32,9 +33,8 @@ function createSessionFile(chatId: string, mentionRequired: boolean): void {
   });
 }
 
-function newManager(): InstanceType<typeof SessionManager> {
-  // These methods never touch config; an empty object is enough.
-  return new SessionManager({} as never);
+function newManager(channels: CorkConfig["channels"] = {}): InstanceType<typeof SessionManager> {
+  return new SessionManager({ ...DEFAULT_CONFIG, channels, defaultWorkspace: testDir });
 }
 
 describe("SessionManager mention-required", () => {
@@ -49,6 +49,27 @@ describe("SessionManager mention-required", () => {
 
   it("defaults to true when no session record exists", () => {
     expect(newManager().getMentionRequired("lark", "unknown_chat")).toBe(true);
+  });
+
+  it("uses each channel's default for the first message and persists it for the new chat", () => {
+    const channels: CorkConfig["channels"] = {
+      slack: { botToken: "test", appToken: "test", owners: [], defaultMentionRequired: false },
+      lark: { appId: "test", appSecret: "test", domain: "lark", owners: [], ackEmoji: "", defaultMentionRequired: true },
+    };
+    const m = newManager(channels);
+    expect(m.getMentionRequired("slack", "CNEW")).toBe(false);
+    expect(m.getMentionRequired("lark", "LNEW")).toBe(true);
+    expect(m.getMentionRequired("telegram", "TNEW")).toBe(true);
+
+    m.ensureSession({
+      channel: "slack", chatId: "CNEW", chatType: "group",
+      messageId: "m1", senderId: "s1", text: "hello",
+    });
+
+    const restarted = newManager();
+    expect(restarted.getMentionRequired("slack", "CNEW")).toBe(false);
+    restarted.setMentionRequired("slack", "CNEW", true);
+    expect(newManager(channels).getMentionRequired("slack", "CNEW")).toBe(true);
   });
 
   it("reads mentionRequired from the persisted SessionMeta", () => {

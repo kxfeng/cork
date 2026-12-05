@@ -1,6 +1,7 @@
 import { input } from "@inquirer/prompts";
 import { loadRawConfig, saveConfig } from "../config/loader.js";
 import { runLarkSetup } from "../channels/lark/setup.js";
+import { runSlackSetup } from "../channels/slack/setup.js";
 import { runTelegramSetup } from "../channels/telegram/setup.js";
 
 export async function setupCommand(channelName?: string): Promise<void> {
@@ -18,11 +19,19 @@ export async function setupCommand(channelName?: string): Promise<void> {
   if (!channelName || channelName === "lark") {
     console.log("\n--- Lark/Feishu Channel Setup ---\n");
     const larkConfig = await runLarkSetup();
+    const defaultMentionRequired = config.channels?.lark?.defaultMentionRequired;
+    if (defaultMentionRequired !== undefined) {
+      larkConfig.defaultMentionRequired = defaultMentionRequired;
+    }
     config.channels = { ...config.channels, lark: larkConfig };
   } else if (channelName === "telegram") {
     console.log("\n--- Telegram Channel Setup ---\n");
     const telegramConfig = await runTelegramSetup();
     config.channels = { ...config.channels, telegram: telegramConfig };
+  } else if (channelName === "slack") {
+    console.log("\n--- Slack Channel Setup ---\n");
+    const slackConfig = await runSlackSetup();
+    config.channels = { ...config.channels, slack: { ...config.channels?.slack, ...slackConfig } };
   } else {
     console.log(`Channel "${channelName}" is not supported yet.`);
     return;

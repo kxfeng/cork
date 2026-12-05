@@ -25,6 +25,7 @@ import fs from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 const logger = getLogger("commands");
 
@@ -33,13 +34,11 @@ export interface CommandResult {
 }
 
 /**
- * Send a command reply, threading it back into the originating Lark thread when
- * the triggering message was in one — so `/status` etc. answer inside the thread
- * rather than the main chat.
+ * Send a command reply to the originating thread, using its root when known.
  */
 function commandReplyTarget(message: IncomingMessage) {
   return message.threadId
-    ? { replyToMessageId: message.messageId, replyInThread: true }
+    ? { replyToMessageId: message.threadRootId ?? message.messageId, replyInThread: true }
     : undefined;
 }
 
@@ -69,7 +68,8 @@ export async function handleCommand(
   }
 
   if (/^\/screen(?:\s|$)/.test(text)) {
-    if (message.channel !== "lark" || channel.name !== "lark" || message.fromOwner !== true) {
+    if ((message.channel !== "lark" && message.channel !== "slack") ||
+        channel.name !== message.channel || message.fromOwner !== true) {
       return { handled: false };
     }
     return handleScreen(channel, message, sessionManager, text);
@@ -249,20 +249,25 @@ async function handleScreen(
   let reply: string | undefined;
   let dir: string | undefined;
   try {
-    if (text !== "/screen") {
-      reply = "Usage: `/screen` (shows only this session's pane)";
-    } else if (!channel.sendImage) {
-      reply = "⚠️ This channel cannot send screenshots";
+    const textOnly = /^\/screen\s+--text$/.test(text);
+    if (text !== "/screen" && !textOnly) {
+      const command = message.channel === "slack" ? "!screen" : "/screen";
+      reply = `Usage: \`${command} [--text]\` (shows only this session's pane)`;
     } else {
       const screen = session && await captureScreen(session.key);
       if (!screen) {
         reply = "ℹ️ No running pane in this session";
-      } else {
+      } else if (textOnly) {
+        const pane = stripVTControlCharacters(screen.text).trimEnd().slice(-6800).replace(/```/g, "`\u200b``");
+        reply = pane.trim() ? `\`\`\`\n${pane}\n\`\`\`` : "The Claude terminal is empty.";
+      } else if (channel.sendImage) {
         const png = await renderScreen(screen);
         dir = await mkdtemp(path.join(os.tmpdir(), "cork-screen-"));
         const file = path.join(dir, "screen.png");
         await writeFile(file, png, { mode: 0o600 });
         await channel.sendImage(message.chatId, file, commandReplyTarget(message));
+      } else {
+        reply = "⚠️ This channel cannot send screenshots";
       }
     }
   } catch {

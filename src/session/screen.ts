@@ -1,9 +1,12 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import type { IBufferCell } from "@xterm/headless";
 import { TMUX_PREFIX, tmuxLabel } from "./tmux.js";
 
 const execFileAsync = promisify(execFile);
+let useTrailingSpaces = true;
+let canvasRuntime: Promise<typeof import("@napi-rs/canvas")> | undefined;
 
 interface Screen {
   cols: number;
@@ -17,13 +20,20 @@ export async function captureScreen(key: string): Promise<Screen | undefined> {
   // `=…:` excludes prefix matches. Read geometry and text in one tmux command
   // queue, without attaching a client or asking capture-pane for scrollback.
   const target = `=${name}:`;
+  const capture = (keepSpaces: boolean) => execFileAsync("tmux", [
+    "-L", tmuxLabel(), "display-message", "-p", "-t", target,
+    "#{session_name} #{pane_width} #{pane_height} #{pane_dead} #{cursor_flag} #{cursor_x} #{cursor_y}",
+    ";", "capture-pane", "-p", "-e", ...(keepSpaces ? ["-N"] : []), "-t", target,
+  ], { encoding: "utf8", timeout: 3_000, maxBuffer: 2 * 1024 * 1024 });
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync("tmux", [
-      "-L", tmuxLabel(), "display-message", "-p", "-t", target,
-      "#{session_name} #{pane_width} #{pane_height} #{pane_dead} #{cursor_flag} #{cursor_x} #{cursor_y}",
-      ";", "capture-pane", "-p", "-e", "-N", "-t", target,
-    ], { encoding: "utf8", timeout: 3_000, maxBuffer: 2 * 1024 * 1024 }));
+    const keepSpaces = useTrailingSpaces;
+    ({ stdout } = await capture(keepSpaces).catch((err: { stderr?: string }) => {
+      // Older tmux releases, including Ubuntu's 3.0a, do not accept -N.
+      if (!keepSpaces || !/unknown (?:option -- N|flag -N)/.test(err.stderr ?? "")) throw err;
+      useTrailingSpaces = false;
+      return capture(false);
+    }));
   } catch (err) {
     const stderr = (err as { stderr?: string }).stderr ?? "";
     if (/no server running|failed to connect to server|error connecting to .+ \(No such file or directory\)|can't find (session|pane)/.test(stderr)) {
@@ -72,13 +82,25 @@ function colors(cell: IBufferCell): [string, string] {
   return cell.isInverse() ? [bg, fg] : [fg, bg];
 }
 
+function loadCanvas(): Promise<typeof import("@napi-rs/canvas")> {
+  return canvasRuntime ??= import("@napi-rs/canvas").then((runtime) => {
+    // WSL's Linux font manager does not include the host's installed fonts.
+    const windowsFonts = "/mnt/c/Windows/Fonts";
+    if (process.platform === "linux" && existsSync(windowsFonts)) {
+      runtime.GlobalFonts.loadFontsFromDir(windowsFonts);
+    }
+    runtime.setTextRenderer("system");
+    return runtime;
+  });
+}
+
 export async function renderScreen({ cols, rows, text, cursor }: Screen): Promise<Buffer> {
   if (!Number.isInteger(cols) || !Number.isInteger(rows) ||
       cols < 1 || rows < 1 || cols > 500 || rows > 200 || cols * rows > 40_000) {
     throw new Error("Unsupported pane dimensions");
   }
   const [xterm, { createCanvas }] = await Promise.all([
-    import("@xterm/headless"), import("@napi-rs/canvas"),
+    import("@xterm/headless"), loadCanvas(),
   ]);
   const { Terminal } = xterm.default ?? xterm;
   const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 0 });

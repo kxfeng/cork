@@ -146,6 +146,19 @@ describe("handleCommand → user commands", () => {
 
     expect(sent[0].opts).toMatchObject({ replyInThread: true });
   });
+
+  it("addresses a known thread root when sending a command reply", async () => {
+    write("demo", '#!/bin/sh\necho "ran"\n');
+    const { handleCommand } = await load();
+
+    await handleCommand(channel, {
+      ...message("/demo", "thread"),
+      messageId: "reply",
+      threadRootId: "root",
+    }, sessionManager);
+
+    expect(sent[0].opts).toMatchObject({ replyToMessageId: "root", replyInThread: true });
+  });
 });
 
 describe("a command behind an @mention", () => {

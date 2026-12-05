@@ -1,0 +1,379 @@
+import { SocketModeClient } from "@slack/socket-mode";
+import { WebClient, type ChatPostMessageArguments } from "@slack/web-api";
+import type { SlackChannelConfig } from "../../config/schema.js";
+import { getLogger } from "../../logger.js";
+import type {
+  Channel, Dispatcher, IncomingMessage, ReplyResult, SendReplyOptions,
+} from "../types.js";
+import { describeSlackFiles, slackReplyFiles, uploadSlackFile } from "./files.js";
+import {
+  decodeSlackText, isSlackChatId, isSlackTimestamp, isSlackUserId, parseSlackMessageId,
+  slackCommandText, slackMarkdownChunks, slackMentionIds, slackMessageBlocks, slackMessageId,
+  slackMessageTimestamp, type SlackContentBlock, type SlackEvent,
+} from "./message.js";
+
+const logger = getLogger("slack");
+const MESSAGE_SUBTYPES = new Set(["bot_message", "file_share", "me_message", "thread_broadcast"]);
+const SEEN_MESSAGES_LIMIT = 2048;
+const MEMBERSHIP_TTL_MS = 60_000;
+const WILDCARD_MEMBER_LIMIT = 100;
+
+type ChatType = IncomingMessage["chatType"];
+type Membership = { hasOwner: boolean; size: number };
+type SocketEnvelope = {
+  ack: () => Promise<void>;
+  type: string;
+  body?: { team_id?: string; event?: SlackEvent };
+};
+
+export class SlackChannel implements Channel {
+  readonly name = "slack";
+  private readonly client: WebClient;
+  private readonly socket: SocketModeClient;
+  private dispatcher?: Dispatcher;
+  private identity?: NonNullable<ReturnType<NonNullable<Channel["botIdentity"]>>>;
+  private teamId?: string;
+  private readonly selfIds = new Set<string>();
+  private readonly seen = new Set<string>();
+  private readonly userNames = new Map<string, Promise<string | undefined>>();
+  private readonly memberships = new Map<string, { until: number; result: Promise<Membership> }>();
+  private readonly botRoots = new Map<string, Promise<boolean>>();
+
+  constructor(private readonly config: SlackChannelConfig) {
+    this.client = new WebClient(config.botToken, { timeout: 15_000, retryConfig: { retries: 2 } });
+    this.socket = new SocketModeClient({ appToken: config.appToken });
+  }
+
+  async start(dispatcher: Dispatcher): Promise<void> {
+    const auth = await this.client.auth.test();
+    const userId = auth.user_id;
+    const botId = auth.bot_id;
+    if (!userId || !botId) throw new Error("Slack credentials did not identify a bot user.");
+    this.selfIds.add(userId);
+    this.selfIds.add(botId);
+    this.teamId = auth.team_id;
+    const ownerId = this.config.owners[0];
+    this.identity = {
+      name: auth.user || "Cork",
+      openId: userId,
+      ...(ownerId ? { owner: { openId: ownerId, name: "" } } : {}),
+    };
+    this.dispatcher = dispatcher;
+    this.socket.on("slack_event", this.onEnvelope);
+    try {
+      await this.socket.start();
+    } catch (err) {
+      this.socket.off("slack_event", this.onEnvelope);
+      this.dispatcher = undefined;
+      await this.socket.disconnect().catch(() => {});
+      throw err;
+    }
+    logger.info("Slack Socket Mode connected", { teamId: this.teamId, userId });
+  }
+
+  async stop(): Promise<void> {
+    this.dispatcher = undefined;
+    this.socket.off("slack_event", this.onEnvelope);
+    await this.socket.disconnect();
+  }
+
+  botIdentity() {
+    return this.identity;
+  }
+
+  admitsEverywhere(id: string): boolean {
+    return this.config.owners.includes(id) || (this.config.allows ?? []).includes(id);
+  }
+
+  private onEnvelope = (envelope: SocketEnvelope): void => {
+    void this.handleEnvelope(envelope).catch((err) => {
+      logger.error("Slack event failed", { error: (err as Error).message });
+    });
+  };
+
+  private async handleEnvelope({ ack, type, body }: SocketEnvelope): Promise<void> {
+    await ack().catch((err) => logger.warn("Slack event ack failed", { error: (err as Error).message }));
+    const event = body?.event;
+    const dispatcher = this.dispatcher;
+    const chatId = event?.channel;
+    if (type !== "events_api" || !event || !dispatcher || !chatId || !isSlackChatId(chatId)) return;
+    if (this.teamId && body.team_id && body.team_id !== this.teamId) return;
+
+    if (event.type === "member_left_channel" || event.type === "member_joined_channel") {
+      this.memberships.delete(chatId);
+      if (event.type === "member_left_channel" && event.user && this.selfIds.has(event.user)) {
+        dispatcher.destroyChatSessions?.(this.name, chatId);
+      }
+      return;
+    }
+    if (event.type !== "message" || !event.ts || !isSlackTimestamp(event.ts) || event.hidden) return;
+    if (event.subtype && !MESSAGE_SUBTYPES.has(event.subtype)) return;
+    const senderId = event.user ?? event.bot_id;
+    if (!senderId || this.selfIds.has(senderId) || (event.bot_id && this.selfIds.has(event.bot_id))) return;
+    // An Events API callback can be delivered more than once after reconnecting.
+    const messageId = slackMessageId(chatId, event.ts);
+    if (this.seen.has(messageId)) return;
+    this.seen.add(messageId);
+    if (this.seen.size > SEEN_MESSAGES_LIMIT) this.seen.delete(this.seen.values().next().value!);
+
+    const chatType: ChatType = event.channel_type === "im" ||
+      (!event.channel_type && chatId.startsWith("D")) ? "p2p" : "group";
+    const fromBot = !!event.bot_id || event.subtype === "bot_message";
+    const fromOwner = !fromBot && this.config.owners.includes(senderId);
+    const raw = event.text ?? "";
+    const mentionIds = slackMentionIds(raw);
+    const mentioned = mentionIds.some((id) => this.selfIds.has(id));
+    const threadId = event.thread_ts && event.thread_ts !== event.ts && isSlackTimestamp(event.thread_ts)
+      ? event.thread_ts : undefined;
+
+    if (!fromOwner && !(await this.admitsGuest(dispatcher, chatId, chatType, senderId, fromBot))) return;
+    if (chatType === "group" && !mentioned &&
+        (dispatcher.getMentionRequired?.(this.name, chatId) ?? true) &&
+        !(threadId && await this.threadStartedByBot(chatId, threadId))) return;
+
+    const [senderName, attachments] = await Promise.all([
+      this.userName(senderId),
+      describeSlackFiles(event.files ?? [], this.config.botToken, this.client),
+    ]);
+    const messageText = [decodeSlackText(raw).trim(), ...attachments].filter(Boolean).join("\n");
+    if (!messageText) return;
+    const command = slackCommandText(raw, this.selfIds);
+    const message: IncomingMessage = {
+      channel: this.name,
+      chatId,
+      chatType,
+      messageId,
+      senderId,
+      senderName,
+      text: messageText,
+      fromOwner,
+      mentionsYou: chatType === "group" ? mentioned : undefined,
+      mentions: await Promise.all(mentionIds.map(async (id) => ({
+        id,
+        name: this.selfIds.has(id) ? (this.identity?.name ?? id) : ((await this.userName(id)) ?? id),
+        self: this.selfIds.has(id),
+      }))),
+      ...(command !== undefined ? { commandText: decodeSlackText(command) } : {}),
+      ...(threadId ? { threadId, threadRootId: slackMessageId(chatId, threadId) } : {}),
+    };
+    if (!dispatcher.sessionExists?.(this.name, chatId, threadId)) {
+      message.chatName = await this.fetchChatName(chatId, senderId);
+    }
+    await this.dispatchWithReaction(dispatcher, message);
+  }
+
+  private async admitsGuest(
+    dispatcher: Dispatcher, chatId: string, chatType: ChatType, senderId: string, fromBot: boolean
+  ): Promise<boolean> {
+    if (chatType !== "group") return false;
+    const allowed = [...(this.config.allows ?? []), ...(dispatcher.getAllows?.(this.name, chatId) ?? [])];
+    const named = allowed.includes(senderId);
+    if (!named && (fromBot || !allowed.includes("*"))) return false;
+    try {
+      const membership = await this.chatMembership(chatId);
+      return membership.hasOwner && (named || membership.size < WILDCARD_MEMBER_LIMIT);
+    } catch (err) {
+      logger.warn("Slack guest access could not be verified", { chatId, error: (err as Error).message });
+      return false;
+    }
+  }
+
+  private chatMembership(chatId: string): Promise<Membership> {
+    const now = Date.now();
+    const cached = this.memberships.get(chatId);
+    if (cached && cached.until > now) return cached.result;
+    const result = (async () => {
+      let hasOwner = false;
+      let size = 0;
+      let cursor: string | undefined;
+      do {
+        const page = await this.client.conversations.members({ channel: chatId, limit: 200, cursor });
+        const members = page.members ?? [];
+        hasOwner ||= members.some((id) => this.config.owners.includes(id));
+        size += members.length;
+        cursor = page.response_metadata?.next_cursor || undefined;
+      } while (cursor);
+      return { hasOwner, size };
+    })();
+    this.memberships.set(chatId, { until: now + MEMBERSHIP_TTL_MS, result });
+    return result;
+  }
+
+  private threadStartedByBot(chatId: string, ts: string): Promise<boolean> {
+    const key = slackMessageId(chatId, ts);
+    const cached = this.botRoots.get(key);
+    if (cached) return cached;
+    const result = this.client.conversations.history({ channel: chatId, latest: ts, inclusive: true, limit: 1 })
+      .then(({ messages }) => {
+        const root = messages?.[0];
+        return root?.ts === ts && [root.user, root.bot_id].some((id) => !!id && this.selfIds.has(id));
+      }, () => {
+        this.botRoots.delete(key);
+        return false;
+      });
+    this.rememberThreadRoot(key, result);
+    return result;
+  }
+
+  private rememberThreadRoot(key: string, isOurs: Promise<boolean>): void {
+    this.botRoots.set(key, isOurs);
+    if (this.botRoots.size > SEEN_MESSAGES_LIMIT) this.botRoots.delete(this.botRoots.keys().next().value!);
+  }
+
+  private userName(id: string): Promise<string | undefined> {
+    if (!isSlackUserId(id)) return Promise.resolve(undefined);
+    let name = this.userNames.get(id);
+    if (!name) {
+      name = this.client.users.info({ user: id })
+        .then(({ user }) => user?.profile?.display_name || user?.real_name || user?.name, () => undefined);
+      this.userNames.set(id, name);
+    }
+    return name;
+  }
+
+  private async dispatchWithReaction(dispatcher: Dispatcher, message: IncomingMessage): Promise<void> {
+    const { chatId, messageId, threadId } = message;
+    const emoji = this.config.ackReaction ?? "eyes";
+    const reaction = emoji
+      ? this.addReaction(chatId, messageId, emoji).catch((err) => {
+        logger.debug("Slack ack reaction unavailable", { messageId, error: (err as Error).message });
+        return undefined;
+      })
+      : undefined;
+    let asyncReply = false;
+    try {
+      asyncReply = !(await dispatcher.handleMessage(this, message)).syncReplied;
+    } finally {
+      const id = await reaction;
+      if (id) {
+        if (asyncReply && dispatcher.trackPendingReaction) {
+          dispatcher.trackPendingReaction(this.name, chatId, messageId, id, threadId);
+        } else {
+          await this.removeReaction(chatId, messageId, id).catch(() => {});
+        }
+      }
+    }
+  }
+
+  async sendReply(chatId: string, content: string, opts?: SendReplyOptions): Promise<ReplyResult> {
+    if (!isSlackChatId(chatId)) throw new Error("Invalid Slack conversation ID.");
+    const reply = slackReplyFiles(content, opts?.files ?? []);
+    let text = reply.text;
+    const replyTs = opts?.replyToMessageId ? slackMessageTimestamp(chatId, opts.replyToMessageId) : undefined;
+    const threadTs = opts?.replyInThread ? replyTs : undefined;
+    if (text && replyTs && !threadTs) {
+      const { permalink } = await this.client.chat.getPermalink({ channel: chatId, message_ts: replyTs });
+      if (permalink) text = `[↪ Original message](${permalink})\n\n${text}`;
+    }
+    const users = [...new Set(opts?.atUserIds ?? [])].filter(isSlackUserId);
+    const messages = slackMessageBlocks(text);
+    if (!messages.length && users.length) messages.push([]);
+    let messageId = "";
+    for (const [index, blocks] of messages.entries()) {
+      const mentions = index === 0 ? users : [];
+      try {
+        messageId = await this.postReplyBlocks(chatId, threadTs, blocks, mentions);
+      } catch (err) {
+        // Slack can reject an image it cannot fetch. Keep the text and URLs
+        // when the API positively rejected the post, so a timeout never retries it.
+        if ((err as { data?: { error?: string } }).data?.error !== "invalid_blocks" ||
+            !blocks.some((block) => block.type === "image")) throw err;
+        const fallback = blocks.map((block) => block.type === "markdown"
+          ? block.text : `${block.alt_text} • <${block.image_url}>`).join("\n\n");
+        for (const [i, text] of slackMarkdownChunks(fallback).entries()) {
+          messageId = await this.postReplyBlocks(chatId, threadTs, [{ type: "markdown", text }], i === 0 ? mentions : []);
+        }
+      }
+    }
+    for (const file of reply.files) {
+      try {
+        const id = await uploadSlackFile(this.client, chatId, file, threadTs);
+        messageId ||= id;
+      } catch (err) {
+        logger.warn("Slack attachment upload failed", { chatId, error: (err as Error).message });
+      }
+    }
+    return { messageId };
+  }
+
+  private async postReplyBlocks(
+    chatId: string, threadTs: string | undefined, blocks: SlackContentBlock[], users: string[],
+  ): Promise<string> {
+    const destination = {
+      channel: chatId, ...(threadTs ? { thread_ts: threadTs } : {}),
+      unfurl_links: false, unfurl_media: false,
+    };
+    const body = blocks.map((block) => block.type === "markdown" ? block.text : block.alt_text).join("\n");
+    const message: ChatPostMessageArguments = !users.length && blocks.length === 1 && blocks[0].type === "markdown"
+      ? { ...destination, markdown_text: blocks[0].text }
+      : {
+          ...destination,
+          text: [...users.map((id) => `<@${id}>`), body.slice(0, 3000)].filter(Boolean).join(" "),
+          blocks: [
+            ...(users.length ? [{
+              type: "rich_text" as const,
+              elements: [{
+                type: "rich_text_section" as const,
+                elements: users.flatMap((user_id) => [
+                  { type: "user" as const, user_id },
+                  { type: "text" as const, text: " " },
+                ]),
+              }],
+            }] : []),
+            ...blocks,
+          ],
+        };
+    const sent = await this.client.chat.postMessage(message);
+    if (!sent.ts || !isSlackTimestamp(sent.ts)) throw new Error("Slack did not return a message timestamp.");
+    const id = slackMessageId(chatId, sent.ts);
+    if (!threadTs) this.rememberThreadRoot(id, Promise.resolve(true));
+    return id;
+  }
+
+  async sendImage(
+    chatId: string,
+    filePath: string,
+    opts?: Pick<SendReplyOptions, "replyToMessageId" | "replyInThread">,
+  ): Promise<ReplyResult> {
+    if (!isSlackChatId(chatId)) throw new Error("Invalid Slack conversation ID.");
+    const threadTs = opts?.replyInThread && opts.replyToMessageId
+      ? slackMessageTimestamp(chatId, opts.replyToMessageId) : undefined;
+    const messageId = await uploadSlackFile(this.client, chatId, filePath, threadTs);
+    return { messageId };
+  }
+
+  async addReaction(chatId: string, messageId: string, emoji: string): Promise<string> {
+    const name = emoji.replace(/^:|:$/g, "");
+    const timestamp = slackMessageTimestamp(chatId, messageId);
+    try {
+      await this.client.reactions.add({ channel: chatId, timestamp, name });
+    } catch (err) {
+      if ((err as { data?: { error?: string } }).data?.error !== "already_reacted") throw err;
+    }
+    return name;
+  }
+
+  async removeReaction(chatId: string, messageId: string, reactionId: string): Promise<void> {
+    await this.client.reactions.remove({
+      channel: chatId, timestamp: slackMessageTimestamp(chatId, messageId), name: reactionId,
+    });
+  }
+
+  async fetchChatName(chatId: string, senderId?: string): Promise<string> {
+    const { channel } = await this.client.conversations.info({ channel: chatId }).catch(() => ({ channel: undefined }));
+    if (channel?.name) return channel.name;
+    const id = channel && "user" in channel && typeof channel.user === "string" ? channel.user : senderId;
+    return id && chatId.startsWith("D") ? (await this.userName(id)) ?? chatId : chatId;
+  }
+
+  async chatType(chatId: string): Promise<ChatType | undefined> {
+    if (!isSlackChatId(chatId)) return undefined;
+    const { channel } = await this.client.conversations.info({ channel: chatId });
+    if (!channel) return undefined;
+    return channel.is_im ? "p2p" : "group";
+  }
+
+  async messageChatId(messageId: string): Promise<string | undefined> {
+    return parseSlackMessageId(messageId)?.chatId;
+  }
+}

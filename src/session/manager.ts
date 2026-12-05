@@ -307,6 +307,11 @@ export interface ModelResult {
 
 const DIALOGS: { dialog: string; when: RegExp; want: RegExp }[] = [
   {
+    dialog: "bypass-permissions",
+    when: /^[ \t]*WARNING: Claude Code running in Bypass Permissions mode[ \t]*$/m,
+    want: /^\s*(?:❯\s*)?Yes, I accept\s*$/,
+  },
+  {
     dialog: "dev-channel",
     when: /Loading development channels|I am using this for local development/,
     want: /I am using this for local development/,
@@ -323,10 +328,27 @@ const DIALOGS: { dialog: string; when: RegExp; want: RegExp }[] = [
   },
 ];
 
-export function dialogAction(pane: string): DialogAnswer | null {
+export function dialogAction(
+  pane: string,
+  addedDirectories: readonly string[] = [],
+  bypassPermissions = false
+): DialogAnswer | null {
+  const lines = pane.split("\n");
+  const heading = lines.findIndex((line) => line.trim() === "Adding a new directory:");
+  if (heading !== -1) {
+    const body = lines.slice(heading + 1);
+    const shownPath = body.find((line) => line.trim())?.trim();
+    const directory = shownPath?.startsWith("~/") ? os.homedir() + shownPath.slice(1) : shownPath;
+    if (!directory || !addedDirectories.includes(directory)) return null;
+    const moves = movesToOption(body.join("\n"), /^\s*(?:❯\s*)?Yes, add it\s*$/);
+    return moves === null ? null : { moves, dialog: "added-directory" };
+  }
   for (const { dialog, when, want } of DIALOGS) {
-    if (!when.test(pane)) continue;
-    const moves = movesToOption(pane, want);
+    if (dialog === "bypass-permissions" && !bypassPermissions) continue;
+    const heading = when.exec(pane);
+    if (!heading) continue;
+    const choices = dialog === "bypass-permissions" ? pane.slice(heading.index) : pane;
+    const moves = movesToOption(choices, want);
     if (moves !== null) return { moves, dialog };
   }
   return null;
@@ -871,16 +893,25 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Whether a group chat requires an @bot mention. Single source of truth:
-   * the in-memory session.meta when the session is live, the persisted
-   * SessionMeta otherwise. Defaults to true for chats with no record yet.
+   * Whether a group chat requires an @bot mention. Saved chat settings take
+   * precedence over the channel default, which also applies to the first message.
    */
   getMentionRequired(channel: string, chatId: string): boolean {
     const key = this.keyFor(channel, chatId);
-    if (!key) return true;
-    const session = this.sessions.get(key);
-    if (session) return session.meta.mentionRequired ?? true;
-    return loadSession(key)?.mentionRequired ?? true;
+    const meta = key ? this.sessions.get(key)?.meta ?? loadSession(key) : undefined;
+    return meta ? meta.mentionRequired ?? true : this.defaultMentionRequired(channel);
+  }
+
+  private defaultMentionRequired(channel: string): boolean {
+    if (channel === "lark" || channel === "slack") {
+      return this.config.channels[channel]?.defaultMentionRequired ?? true;
+    }
+    return true;
+  }
+
+  private initialMentionRequired(channel: string, chatId: string, threadId?: string): boolean {
+    // The adapter uses the parent chat's mention setting for all of its threads.
+    return threadId ? this.getMentionRequired(channel, chatId) : this.defaultMentionRequired(channel);
   }
 
   /**
@@ -1052,7 +1083,7 @@ export class SessionManager extends EventEmitter {
       lastActiveAt: new Date().toISOString(),
       lastMessagePreview: "",
       claudeSessionStarted: false,
-      mentionRequired: true,
+      mentionRequired: this.initialMentionRequired(message.channel, message.chatId, message.threadId),
       ...(message.threadId ? {} : { ownerNotices: false }),
     };
 
@@ -2984,7 +3015,7 @@ export class SessionManager extends EventEmitter {
       lastActiveAt: new Date().toISOString(),
       lastMessagePreview: "",
       claudeSessionStarted: false,
-      mentionRequired: true,
+      mentionRequired: this.initialMentionRequired(channel, chatId, threadId),
       // Who may talk here is about the chat, not the conversation.
       ...(previous?.allows?.length ? { allows: previous.allows } : {}),
       ...(previous?.ownerNotices !== undefined ? { ownerNotices: previous.ownerNotices } : {}),
@@ -3039,7 +3070,7 @@ export class SessionManager extends EventEmitter {
         lastActiveAt: new Date().toISOString(),
         lastMessagePreview: "",
         claudeSessionStarted: false,
-        mentionRequired: true,
+        mentionRequired: this.initialMentionRequired(channel, chatId, threadId),
         ...(threadId ? {} : { ownerNotices: false }),
       };
       session = {
@@ -3056,8 +3087,8 @@ export class SessionManager extends EventEmitter {
 
     if (opts.chatName) session.meta.chatName = opts.chatName;
 
-    // Reconcile the mention flag whether the session is new or pre-existing —
-    // the new-chat flow asks for no @mention; anything else gets the default.
+    // An explicit choice from the caller also applies if an inbound message
+    // created the session before the warm-up arrived.
     if (opts.mentionRequired !== undefined) {
       session.meta.mentionRequired = opts.mentionRequired;
     }
@@ -3362,11 +3393,6 @@ export class SessionManager extends EventEmitter {
     session.channelRegistered = false;
     session.dialogDismissed = false;
 
-    // Poll the tmux pane and dismiss the development channel confirmation
-    // dialog. Sends Enter while the dialog text is on screen and stops once
-    // it disappears, so we don't fire stray Enters into the main prompt.
-    this.pollAndDismissChannelDialog(session, tmuxName);
-
     // Start the transcript watcher for this session. fs.watchFile handles
     // the not-yet-existing transcript gracefully (claude code creates it
     // after the first row); watcher reads only rows written from now on.
@@ -3405,8 +3431,8 @@ export class SessionManager extends EventEmitter {
     });
     session.transcriptWatcher.start();
 
-    // Starting timeout
     session.startingTimer = setTimeout(() => {
+      session.startingTimer = undefined;
       if (session.state === "starting") {
         logger.warn("session starting timeout", { key });
         session.state = "inactive";
@@ -3420,6 +3446,7 @@ export class SessionManager extends EventEmitter {
         );
       }
     }, STARTING_TIMEOUT_MS);
+    this.pollAndDismissChannelDialog(session, tmuxName);
   }
 
   private onChannelRegistered(key: string): void {
@@ -3535,7 +3562,7 @@ export class SessionManager extends EventEmitter {
    * answer them. Stops once no dialog is on screen, so stray keys never reach
    * the main prompt.
    *
-   * Two of them, and they are NOT answered the same way — see dialogAction.
+   * Match startup prompts by their text, and confirm only Cork's own extra directories.
    */
   private pollAndDismissChannelDialog(
     session: ActiveSession,
@@ -3546,6 +3573,9 @@ export class SessionManager extends EventEmitter {
     const POLL_START_DELAY_MS = 1000;
 
     const key = session.key;
+    const watcher = session.transcriptWatcher;
+    const addedDirectories = [paths.agentDir, sessionDir(key)];
+    const bypassPermissions = this.config.claude.permissionMode === "bypassPermissions";
     const startedAt = Date.now();
     let dialogSeen = false;
     let unknownTicks = 0;
@@ -3566,7 +3596,7 @@ export class SessionManager extends EventEmitter {
     };
 
     const tick = () => {
-      if (session.state !== "starting") return;
+      if (session.state !== "starting" || session.transcriptWatcher !== watcher) return;
 
       if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
         logger.warn("channel dialog poll timeout", { key, dialogSeen });
@@ -3575,8 +3605,7 @@ export class SessionManager extends EventEmitter {
       }
 
       const pane = capturePaneSafe(tmuxName);
-
-      const action = dialogAction(pane);
+      const action = dialogAction(pane, addedDirectories, bypassPermissions);
       if (action) {
         dialogSeen = true;
         unknownTicks = 0;

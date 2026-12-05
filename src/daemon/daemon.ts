@@ -293,15 +293,16 @@ export class CorkDaemon {
 
   /**
    * Send a cork-initiated message to a chat (the new-chat greeting, …). `chatId`
-   * and `text` are required; `channel` selects which channel to send through
+   * and text or files are required; `channel` selects which channel to send through
    * (defaults to the first), and `at` @mentions the given open ids. Best-effort:
    * a failure is logged, never thrown.
    */
   private handleSendMessage(args: Record<string, unknown>): void {
     const chatId = typeof args.chatId === "string" ? args.chatId : undefined;
-    const text = typeof args.text === "string" ? args.text : undefined;
-    if (!chatId || !text) {
-      logger.warn("send_message missing chatId/text", { args });
+    const text = typeof args.text === "string" ? args.text : "";
+    const files = normalizeStringList(args.files);
+    if (!chatId || (!text.trim() && !files?.length)) {
+      logger.warn("send_message missing chatId or content", { chatId });
       return;
     }
     const channelName =
@@ -314,7 +315,7 @@ export class CorkDaemon {
       return;
     }
     channel
-      .sendReply(chatId, text, { atUserIds: normalizeStringList(args.at) })
+      .sendReply(chatId, text, { atUserIds: normalizeStringList(args.at), ...(files ? { files } : {}) })
       .then(() => logger.info("sent cork message", { chatId }))
       .catch((err) => logger.error("send_message failed", { chatId, err }));
   }
@@ -556,7 +557,7 @@ export class CorkDaemon {
   }
 
   private handleSessionError(sessionKey: string, errorMsg: string): void {
-    this.postToSessionChat(sessionKey, `⚠️ ${errorMsg}`);
+    this.handleSessionNotice(sessionKey, `⚠️ ${errorMsg}`, true);
   }
 
   /** A notice from cork about this session, posted as-is. */
@@ -656,7 +657,7 @@ export class CorkDaemon {
 }
 
 /** Coerce a spool arg into a string list: an array (filtered), a lone string, or
- * nothing. Used for the `at` open-id list on send_message. */
+ * nothing. Used for mentions and file paths on send_message. */
 function normalizeStringList(v: unknown): string[] | undefined {
   if (Array.isArray(v)) {
     const strs = v.filter((x): x is string => typeof x === "string");

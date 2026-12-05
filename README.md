@@ -1,23 +1,23 @@
 # Cork
 
-> Bridge Lark/Feishu chats to Claude Code, one persistent session per chat.
+> Bridge IM chats to Claude Code, one persistent session per chat.
 
-Cork is a macOS/Linux daemon that turns a Lark/Feishu bot into a remote front‑end for [Claude Code](https://www.anthropic.com/claude-code). Every chat (DM or group) gets its own long‑lived `claude` process running in a `tmux` session, so the conversation survives restarts and you can attach a real terminal whenever you want to look over its shoulder.
+Cork is a macOS/Linux daemon that turns a Lark/Feishu, Telegram, or Slack bot into a remote front‑end for [Claude Code](https://www.anthropic.com/claude-code). Every chat (DM or group) gets its own long‑lived `claude` process running in a `tmux` session, so the conversation survives restarts and you can attach a real terminal whenever you want to look over its shoulder.
 
 ```
-You ── Lark/Feishu ──▶ cork daemon ──▶ tmux ──▶ claude code (per chat)
+You ── IM bot ──▶ cork daemon ──▶ tmux ──▶ claude code (per chat)
 ```
 
 ## Status
 
-Early/personal use. Cork relies on the experimental Claude Code [channel](https://docs.claude.com/en/docs/claude-code/channels) protocol via `--dangerously-load-development-channels`, which may break when channels graduate out of research preview. Only the Lark/Feishu adapter ships today.
+Early/personal use. Cork relies on the experimental Claude Code [channel](https://docs.claude.com/en/docs/claude-code/channels) protocol via `--dangerously-load-development-channels`, which may break when channels graduate out of research preview.
 
 ## Requirements
 
 - **macOS or Linux** — the daemon runs under `launchd` (macOS) or `systemd --user` (Linux; run `loginctl enable-linger $USER` once so it survives logout)
 - **Node.js 22+** and **pnpm**
 - **`tmux`** and the **`claude`** CLI on `PATH` (Claude Code installed and signed in)
-- A Feishu or Lark account that can register a personal bot
+- A bot on the IM service you want to use
 
 ## Install
 
@@ -38,13 +38,86 @@ cork session list # sessions, with the command to attach each one's terminal
 
 Then `@‑mention` your bot in Lark and it replies with whatever Claude says back.
 
+### Slack
+
+Create a [Slack app from a manifest](https://docs.slack.dev/app-manifests/) using the YAML below and install it in your workspace.
+
+<details>
+<summary>Slack app manifest</summary>
+
+```yaml
+display_information:
+  name: Cork
+features:
+  bot_user:
+    display_name: Cork
+  app_home:
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - channels:read
+      - chat:write
+      - files:read
+      - files:write
+      - groups:history
+      - groups:read
+      - im:history
+      - im:read
+      - mpim:history
+      - mpim:read
+      - reactions:write
+      - users:read
+settings:
+  socket_mode_enabled: true
+  token_rotation_enabled: false
+  event_subscriptions:
+    bot_events:
+      - message.channels
+      - message.groups
+      - message.im
+      - message.mpim
+      - member_joined_channel
+      - member_left_channel
+```
+
+</details>
+
+#### Configure Cork
+
+Run `cork setup slack` and enter these three values in order:
+
+1. **Bot User OAuth Token** (`xoxb-…`) from **OAuth & Permissions** after installing the app.
+2. **App-Level Token** (`xapp-…`) from **Basic Information → App-Level Tokens**, generated with the `connections:write` scope.
+3. **Your Slack Member ID** from your own Slack profile under **More → Copy member ID**. Cork saves this member as the owner.
+
+#### Start the Slack channel
+
+Run `cork start`, or `cork restart` if the daemon is already running.
+
+In the bot's **Messages** tab, send `!status` to check the session. In a channel, invite the bot and send `@Cork !status`. Slack uses a leading slash for its own command picker, so run Cork commands with `!`, such as `!new`. Commands after a bot mention also accept a slash, as in `@Cork /status`. To process messages without a mention in a channel, send `@Cork !mention-off` as an owner. Slack pushes new messages over Socket Mode once the bot joins the conversation.
+
+Channel messages get replies in the main channel. Messages inside an existing Slack thread use that thread's Cork session. Cork uploads local images, videos and other attachments with `files:write`. Existing local images referenced as `![](/absolute/image.png)` are also uploaded as attachments. Public image URLs referenced as `![Caption](https://example.com/image.png)` render in the Markdown reply as Slack image blocks.
+
+```bash
+cork send --channel slack --chat C0123456789 --files ./image.png ./clip.mp4 ./report.pdf
+```
+
+Add `--text` for a message alongside the attachments. The Slack setting `ackReaction` defaults to `"eyes"`. Set it to `""` to disable the acknowledgment reaction.
+
+The bot adds 👀 while handling a message and removes it when the turn ends. If you added `reactions:write` to an existing Slack app, reinstall it to grant that scope.
+
+When Cork starts a session in `bypassPermissions` mode, it accepts Claude Code's one-time startup confirmation. After the session connects, chats with owner notices enabled can receive interactive prompts and answer them with `!pick` in Slack.
+
 ## Commands
 
 ### CLI
 
 | Command | What it does |
 | ------- | ------------ |
-| `cork setup` | Configure the default workspace and log the Lark bot in |
+| `cork setup [lark\|telegram\|slack]` | Configure a channel and the default workspace |
 | `cork start` / `stop` / `restart` | Run the daemon under the platform service manager (`--foreground` for debugging) |
 | `cork status` | Daemon state and session count |
 | `cork session list` | Sessions: chat, workspace, Claude context, `tmux attach` command |
@@ -57,16 +130,18 @@ Handled by the daemon, not by Claude, and only for **owners**:
 | Command | Effect |
 | ------- | ------ |
 | `/status` | This chat's session state |
+| `/screen [--text]` | Send the visible tmux pane from this Lark or Slack session. A stopped session stays stopped. |
 | `/new [path]` | Start a fresh Claude session, optionally in another directory |
 | `/model [name\|n]` | List models, or switch this session only |
 | `/compact [instructions]` | Compact the conversation now |
 | `/exit` | End this session's Claude; the next message resumes it |
 | `/pick <n>` / `/pick esc` | Answer a dialog Claude is showing |
-| `/screen` | Send the visible tmux pane as a PNG to this Lark chat or thread. Does not start a stopped session. |
 | `/mention-on` / `/mention-off` | Whether a group needs `@bot` |
 | `/allow @someone` / `/disallow @someone` | Let people or bots talk to the bot in this chat |
 
 People let in by `/allow` or the `allows` config can talk to the bot but not command it; Claude sees them as a `guest` and asks the owner before anything risky. Everyone else is turned away.
+
+In Slack, use `!screen`. Cork renders the visible tmux pane as a color PNG using installed fonts. `--text` returns the visible pane as text.
 
 ### Your own slash commands
 
@@ -88,17 +163,18 @@ State lives under `~/.cork/`: `config.json` (created by `cork setup`), `env` (ex
 
 - `idleStopHours` — stop a session nothing has happened in for this long (`0` never); the next message resumes it.
 - `owners` — may talk to the bot and run its commands. `allows` — may talk to it in every chat (`"*"` for anyone), served only in groups that have an owner in them.
+- `channels.lark.defaultMentionRequired` and `channels.slack.defaultMentionRequired` — set either to `false` to let new group sessions respond without an `@mention`. Each defaults to `true`. Existing sessions keep their saved setting. `cork session create --mentionRequired true|false` overrides the default, and `/mention-on` or `/mention-off` (Slack `!mention-on` or `!mention-off`) changes it for the current chat. Resetting a group with `/new` (Slack `!new`) reapplies the channel default. Threads follow their parent group's mention setting.
 
 Set a default model in `~/.claude/settings.json`, not with `ANTHROPIC_MODEL` in `env`, which would rewrite every existing session's model on restart.
 
 ## How it works
 
-Cork connects to Lark over WebSocket and listens on a Unix socket. Each chat's messages start (or resume) a `claude` in its own `tmux` window, loaded with cork's channel MCP server, which connects back to the socket: Lark → cork → channel MCP → Claude, and replies back the same way. The full design is in [DESIGN.md](./DESIGN.md).
+Cork connects to Lark and Slack over WebSocket, and to Telegram through the Bot API. Each chat's messages start or resume a `claude` process in its own `tmux` window. Cork's channel MCP server exchanges messages and replies with the daemon over a Unix socket. The full design is in [DESIGN.md](./DESIGN.md).
 
 ## Troubleshooting
 
 - **No sessions, bot silent** — check `~/.cork/logs/cork.log`; usually a rotated app secret, or the bot is not in the chat.
-- **Silent in a group** — groups need an `@‑mention` unless `/mention-off`.
+- **Silent in a group** — check its mention setting with `/status` (Slack `!status`).
 - **Claude never connects** (`session starting timeout`) — attach the session from `cork session list` and look for a stuck dialog.
 
 ## Development

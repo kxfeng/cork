@@ -15,13 +15,13 @@ import path from "node:path";
 const WS = "/tmp/cork-new-session-test-ws";
 let dir: string;
 
-async function makeManager() {
+async function makeManager(defaultMentionRequired?: boolean) {
   vi.resetModules(); // paths.ts reads CORK_DIR at import time
   const { SessionManager } = await import("../src/session/manager.js");
   const mgr = new SessionManager({
     defaultWorkspace: WS,
     claude: { permissionMode: "default", extraArgs: [] },
-    channels: {},
+    channels: { lark: { defaultMentionRequired } },
   } as never) as any;
   vi.spyOn(mgr, "startSession").mockImplementation(() => {});
   vi.spyOn(mgr, "killTmux").mockImplementation(() => {});
@@ -82,6 +82,15 @@ describe("createNewSession", () => {
 
     expect(meta.chatType).toBe("p2p");
     expect(meta.chatName).toBe("oc_unknown");
+  });
+
+  it("uses the configured mention default on reset and the chat setting in a thread", async () => {
+    writeGroupSession("s1", "oc_group");
+    const mgr = await makeManager(false);
+    mgr.setMentionRequired("lark", "oc_group", true);
+
+    expect(mgr.createNewSession("lark", "oc_group", "thread-1").mentionRequired).toBe(true);
+    expect(mgr.createNewSession("lark", "oc_group").mentionRequired).toBe(false);
   });
 
   it("files a finished autopilot run instead of deleting it", async () => {

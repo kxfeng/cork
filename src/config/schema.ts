@@ -87,6 +87,7 @@ export interface AutopilotConfig {
 export interface ChannelsConfig {
   lark?: LarkChannelConfig;
   telegram?: TelegramChannelConfig;
+  slack?: SlackChannelConfig;
 }
 
 /** Shared across channels: turn one off without deleting its config. */
@@ -109,6 +110,8 @@ export interface LarkChannelConfig extends ChannelToggle {
   appId: string;
   appSecret: string;
   domain: "feishu" | "lark";
+  /** Whether new group sessions require an @mention. Defaults to true. */
+  defaultMentionRequired?: boolean;
   /**
    * Open ids that may talk to the bot AND run its chat commands (`/new`,
    * `/exit`, `/allow`, …). Added only by editing this file: nothing in chat or
@@ -152,6 +155,18 @@ export interface TelegramChannelConfig extends ChannelToggle {
   /** Emoji reacted on receipt as an ack. Must be in Telegram's fixed whitelist
    * (👀 🔥 👍 …). Empty string disables the ack reaction. */
   ackReaction: string;
+}
+
+export interface SlackChannelConfig extends ChannelToggle {
+  botToken: string;
+  appToken: string;
+  owners: string[];
+  /** Whether new group sessions require an @mention. Defaults to true. */
+  defaultMentionRequired?: boolean;
+  /** Additional people or bots may talk in a channel with an owner present. */
+  allows?: string[];
+  /** Slack emoji name, without colons. Empty disables acknowledgements. */
+  ackReaction?: string;
 }
 
 export const DEFAULT_CONFIG: CorkConfig = {

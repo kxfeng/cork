@@ -10,6 +10,7 @@ import {
   teardown,
 } from "../daemon/service.js";
 import { LarkChannel } from "../channels/lark/index.js";
+import { SlackChannel } from "../channels/slack/index.js";
 import { TelegramChannel } from "../channels/telegram/index.js";
 import { killCorkTmuxServer } from "../session/tmux.js";
 import type { Channel } from "../channels/types.js";
@@ -106,12 +107,21 @@ export async function startForeground(): Promise<void> {
     }
   }
 
+  if (config.channels.slack) {
+    if (channelEnabled(config.channels.slack)) {
+      logger.info("slack channel configured, adding");
+      channels.push(new SlackChannel(config.channels.slack));
+    } else {
+      logger.info("slack channel disabled, skipping");
+    }
+  }
+
   if (channels.length === 0) {
-    const anyConfigured = !!(config.channels.lark || config.channels.telegram);
+    const anyConfigured = !!(config.channels.lark || config.channels.telegram || config.channels.slack);
     console.error(
       anyConfigured
         ? "No channels enabled. Set channels.<name>.enabled to true, or remove it."
-        : "No channels configured. Run 'cork setup lark' or 'cork setup telegram'."
+        : "No channels configured. Run 'cork setup lark', 'cork setup telegram', or 'cork setup slack'."
     );
     process.exit(1);
   }

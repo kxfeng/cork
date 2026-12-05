@@ -182,18 +182,21 @@ describe("ownerNotices beyond dialogs", () => {
   it("keeps errors and autopilot notices out of a chat without it", async () => {
     const { CorkDaemon } = await import("../src/daemon/daemon.js");
     const sent: string[] = [];
+    const takePendingReactions = vi.fn().mockReturnValue([]);
     const daemon = Object.create(CorkDaemon.prototype) as any;
     let on = false;
     daemon.router = {
       sessionManager: {
         getSessionByKey: () => ({ key: "k", meta: { chatId: "oc_x", channel: "lark" } }),
         announcesToOwner: () => on,
+        takePendingReactions,
       },
     };
     daemon.findChannel = () => ({ sendReply: async (_c: string, t: string) => { sent.push(t); return {}; } });
     daemon.threadReplyOpts = () => ({});
     daemon.handleSessionError("k", "boom");
     expect(sent).toEqual([]);
+    expect(takePendingReactions).toHaveBeenCalledOnce();
     on = true;
     daemon.handleSessionError("k", "boom");
     await vi.waitFor(() => expect(sent).toEqual(["⚠️ boom"]));

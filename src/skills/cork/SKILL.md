@@ -98,16 +98,15 @@ Rules that will otherwise bite:
 
 ## Useful from inside a command
 
-- `cork send --chat <id> --channel <ch> --text <text> [--at <open_id>]` — post
-  into any chat, including one that was just created.
+- `cork send --chat <id> --channel <ch> [--text <text>] [--files <path...>] [--at <open_id>]`
+  — post text, local attachments (including images and videos), or both.
 - `cork allow|disallow --chat <id> <open_id|*>...` — who may talk to the bot
   in that chat (not command it), live without a restart; posts nothing.
 - `cork session create --chat <id> --channel <ch> [--workspace <dir>]
-  [--chatName <name>] [--ownerNotices true|false] [--mentionRequired false]` — warm
-  a Claude session for a chat. Settings are named as in the session's
-  session.json; one not given keeps its default (a group needs an @mention,
-  cork's notices for the owner — dialogs, errors, autopilot progress — are not
-  posted to the chat, the name is the chat's title). Pass `--ownerNotices true`
+  [--chatName <name>] [--ownerNotices true|false] [--mentionRequired true|false]` — warm
+  a Claude session for a chat. A new group uses the channel's mention default
+  when `--mentionRequired` is omitted. By default the name is the chat's title
+  and owner notices go to the owner. Pass `--ownerNotices true`
   only for a chat made for the owner's own work, like `/new-chat`'s; in a chat
   others are in, they expose what you are doing.
 

@@ -15,13 +15,13 @@ const WS = "/tmp/cork-prepare-test-ws";
 
 let dir: string;
 
-async function makeManager() {
+async function makeManager(defaultMentionRequired?: boolean) {
   vi.resetModules(); // paths.ts reads CORK_DIR at import time
   const { SessionManager } = await import("../src/session/manager.js");
   const mgr = new SessionManager({
     defaultWorkspace: WS,
     claude: { permissionMode: "default", extraArgs: [] },
-    channels: {},
+    channels: { lark: { defaultMentionRequired } },
   } as never) as any;
   // Stub the real pane spawn — we assert whether it was called, not on tmux.
   const startSession = vi
@@ -54,6 +54,15 @@ function savedMeta(key: string): Record<string, unknown> {
 }
 
 describe("prepareSession", () => {
+  it("inherits the channel default unless the caller specifies a mention mode", async () => {
+    const { mgr } = await makeManager(false);
+    mgr.prepareSession({ channel: "lark", chatId: "oc_default" });
+    mgr.prepareSession({ channel: "lark", chatId: "oc_override", mentionRequired: true });
+
+    expect(savedMeta(idOf(mgr, "oc_default")).mentionRequired).toBe(false);
+    expect(savedMeta(idOf(mgr, "oc_override")).mentionRequired).toBe(true);
+  });
+
   it("warms a fresh group: starts the pane and persists a no-mention group meta", async () => {
     const { mgr, startSession } = await makeManager();
     mgr.prepareSession({

@@ -40,6 +40,26 @@ const DEV_CHANNEL_PANE = `
    No, exit
 `;
 
+const ADD_DIRECTORY_PANE = `
+ Adding a new directory:
+
+ /tmp/cork/agent
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+
+ ❯ No, start without it
+   Yes, add it
+ Enter to confirm · Esc to exit
+`;
+
+const BYPASS_PERMISSIONS_PANE = `
+  WARNING: Claude Code running in Bypass Permissions mode
+
+  ❯ No, exit
+    Yes, I accept
+  Enter to confirm · Esc to cancel
+`;
+
 /**
  * Claude shows this when resuming a session that is old and large. Its default
  * is the summary, which for a cork session — one continuous conversation from
@@ -71,6 +91,27 @@ describe("dialogAction", () => {
 
   it("moves down to the trust prompt's yes", () => {
     expect(dialogAction(TRUST_PANE)).toEqual({ dialog: "trust", moves: 1 });
+  });
+
+  it("accepts the extra directory Cork supplied to Claude", () => {
+    expect(dialogAction(ADD_DIRECTORY_PANE, ["/tmp/cork/agent"])).toEqual({ dialog: "added-directory", moves: 1 });
+  });
+
+  it("leaves extra directory prompts for other paths to the user", () => {
+    expect(dialogAction(ADD_DIRECTORY_PANE, ["/tmp/cork/session"])).toBeNull();
+    const otherPath = ADD_DIRECTORY_PANE.replace("/tmp/cork/agent", "/tmp/cork/agent-other");
+    expect(dialogAction(otherPath, ["/tmp/cork/agent"])).toBeNull();
+  });
+
+  it("accepts the Claude startup warning when Cork launched in bypass mode", () => {
+    const pane = `❯ stale input\n${BYPASS_PERMISSIONS_PANE}`;
+    expect(dialogAction(pane, [], true)).toEqual({ dialog: "bypass-permissions", moves: 1 });
+  });
+
+  it("leaves unrelated confirmations and sessions outside bypass mode alone", () => {
+    expect(dialogAction(BYPASS_PERMISSIONS_PANE)).toBeNull();
+    const otherPrompt = BYPASS_PERMISSIONS_PANE.replace("WARNING: Claude Code running in Bypass Permissions mode", "Delete the selected files?");
+    expect(dialogAction(otherPrompt, [], true)).toBeNull();
   });
 
   it("takes the full session when offered a summary instead", () => {

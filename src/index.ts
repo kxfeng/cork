@@ -21,7 +21,7 @@ program
 
 program
   .command("setup [channel]")
-  .description("Configure a channel (default: lark)")
+  .description("Configure lark, telegram, or slack (defaults to lark)")
   .action(async (channel?: string) => {
     const { setupCommand } = await import("./commands/setup.js");
     await setupCommand(channel);
@@ -96,7 +96,7 @@ session
   .option("--workspace <path>", "Workspace dir (defaults to configured)")
   .option("--chatName <name>", "Session name (skips looking the chat title up)")
   .option("--ownerNotices <bool>", "true posts cork's notices for the owner (dialogs, errors, autopilot) to the chat")
-  .option("--mentionRequired <bool>", "false answers a group without an @mention (default true)")
+  .option("--mentionRequired <bool>", "override the channel default for requiring an @mention in a group")
   .action(async (opts) => {
     const { sessionCreate, parseBool } = await import("./commands/session.js");
     try {
@@ -155,19 +155,19 @@ for (const verb of ["allow", "disallow"] as const) {
 
 program
   .command("send")
-  .description("Send a message to a chat as the bot (optionally @mentioning)")
+  .description("Send text or files to a chat as the bot")
   .requiredOption("--chat <chatId>", "Chat id to send to")
-  .requiredOption("--text <text>", "Message text (markdown)")
+  .option("--text <text>", "Message text (Markdown)")
+  .option("--files <path...>", "Local files to attach, including images and videos")
   .option("--channel <channel>", "Channel to send through", "lark")
   .option("--at <openId...>", "Open ids to @mention at the head of the message")
-  .action(async (opts) => {
+  .action(async (opts, command: Command) => {
     const { sendCommand } = await import("./commands/send.js");
-    sendCommand({
-      channel: opts.channel,
-      chat: opts.chat,
-      text: opts.text,
-      at: opts.at,
-    });
+    try {
+      sendCommand({ channel: opts.channel, chat: opts.chat, text: opts.text, at: opts.at, files: opts.files });
+    } catch (error) {
+      command.error(`error: ${(error as Error).message}`);
+    }
   });
 
 const telegram = program
