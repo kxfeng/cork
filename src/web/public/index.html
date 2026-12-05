@@ -461,10 +461,12 @@
 
         if (!term) {
           term = new Terminal({
-            // Menlo & friends carry no CJK glyphs — without a CJK fallback here,
-            // every Chinese character in a pane renders as a blank box.
+            // Prefer locally installed programming fonts for the cell metrics,
+            // then fall back to local CJK fonts for characters they can't draw.
             fontFamily:
-              'ui-monospace, SFMono-Regular, Menlo, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace',
+              '"Google Sans Code", "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono", ' +
+              '"Noto Sans Mono CJK SC", "Sarasa Mono SC", "PingFang SC", "Hiragino Sans GB", ' +
+              '"Noto Sans SC", "Microsoft YaHei", monospace',
             fontSize: 13,
             // A trackpad emits a stream of small wheel events — a few px of
             // deltaY each — and xterm quietly scales anything under 50px down
