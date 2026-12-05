@@ -112,26 +112,47 @@ export function slackMarkdownChunks(text: string): string[] {
 
 export type SlackContentBlock =
   | { type: "markdown"; text: string }
-  | { type: "image"; image_url: string; alt_text: string };
+  | ({ type: "image"; alt_text: string } & ({ image_url: string } | { slack_file: { id: string } }));
 
-/** Preserve the order of prose and explicitly referenced web images. */
-export function slackMessageBlocks(text: string): SlackContentBlock[][] {
+/** Preserve the order of prose, public image URLs and private Slack uploads. */
+export async function slackMessageBlocks(
+  text: string, uploadImage: (file: string) => Promise<string | undefined>,
+): Promise<SlackContentBlock[][]> {
   const parts: SlackContentBlock[] = [];
   const addMarkdown = (value: string) => {
     if (!value.trim()) return;
     for (const chunk of slackMarkdownChunks(value)) parts.push({ type: "markdown", text: chunk });
   };
+  const { refs, skipped } = scanImages(text);
+  const images = [...refs, ...skipped.filter((ref) => ref.reason === "remote")]
+    .sort((a, b) => a.start - b.start);
   let cursor = 0;
-  for (const ref of scanImages(text).skipped) {
-    if (ref.reason !== "remote") continue;
-    const url = URL.parse(ref.path);
-    if (!url?.hostname || !["http:", "https:"].includes(url.protocol) ||
-        url.username || url.password || url.href.length > 3000) continue;
-    addMarkdown(text.slice(cursor, ref.start));
-    parts.push({ type: "image", image_url: url.href, alt_text: ref.alt.trim().slice(0, 2000) || "Image" });
+  let pending = "";
+  for (const ref of images) {
+    const alt = ref.alt.trim().slice(0, 2000);
+    const alt_text = alt || "Image";
+    let block: SlackContentBlock;
+    if ("reason" in ref) {
+      const url = URL.parse(ref.path);
+      if (!url?.hostname || !["http:", "https:"].includes(url.protocol) ||
+          url.username || url.password || url.href.length > 3000) continue;
+      block = { type: "image", image_url: url.href, alt_text };
+    } else {
+      if (!/\.(?:png|jpe?g|gif)$/i.test(ref.path)) continue;
+      const id = await uploadImage(ref.path);
+      if (!id) {
+        pending += text.slice(cursor, ref.start) + (alt ? `Image: ${alt}` : "Image");
+        cursor = ref.end;
+        continue;
+      }
+      block = { type: "image", slack_file: { id }, alt_text };
+    }
+    addMarkdown(pending + text.slice(cursor, ref.start));
+    pending = "";
+    parts.push(block);
     cursor = ref.end;
   }
-  addMarkdown(text.slice(cursor));
+  addMarkdown(pending + text.slice(cursor));
 
   const messages: SlackContentBlock[][] = [];
   let batch: SlackContentBlock[] = [];

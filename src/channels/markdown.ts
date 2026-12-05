@@ -4,7 +4,8 @@ import fs from "node:fs";
 export interface ImageRef {
   /** Absolute path on disk. */
   path: string;
-  /** Byte offsets of the whole `![...](path)` token. */
+  alt: string;
+  /** String offsets of the whole `![...](path)` token. */
   start: number;
   end: number;
 }
@@ -73,6 +74,9 @@ export function scanImages(text: string): ImageScan {
   while ((m = IMAGE_TOKEN.exec(text))) {
     const start = m.index;
     if (code.some(([s, e]) => start >= s && start < e)) continue; // illustrative
+    let before = start;
+    while (before > 0 && text[before - 1] === "\\") before--;
+    if ((start - before) % 2) continue; // escaped `!`
 
     // `![](<path with spaces>)` is legal markdown; strip the angle brackets.
     const alt = m[1];
@@ -103,7 +107,7 @@ export function scanImages(text: string): ImageScan {
       continue;
     }
 
-    refs.push({ path, start, end: start + m[0].length });
+    refs.push({ path, alt, start, end: start + m[0].length });
   }
 
   return { refs, skipped };

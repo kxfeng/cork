@@ -5,7 +5,7 @@ import { getLogger } from "../../logger.js";
 import type {
   Channel, Dispatcher, IncomingMessage, ReplyResult, SendReplyOptions,
 } from "../types.js";
-import { describeSlackFiles, slackReplyFiles, uploadSlackFile } from "./files.js";
+import { describeSlackFiles, uploadSlackFile, uploadSlackInlineImage } from "./files.js";
 import {
   decodeSlackText, isSlackChatId, isSlackTimestamp, isSlackUserId, parseSlackMessageId,
   slackCommandText, slackMarkdownChunks, slackMentionIds, slackMessageBlocks, slackMessageId,
@@ -257,8 +257,7 @@ export class SlackChannel implements Channel {
 
   async sendReply(chatId: string, content: string, opts?: SendReplyOptions): Promise<ReplyResult> {
     if (!isSlackChatId(chatId)) throw new Error("Invalid Slack conversation ID.");
-    const reply = slackReplyFiles(content, opts?.files ?? []);
-    let text = reply.text;
+    let text = content.trim();
     const replyTs = opts?.replyToMessageId ? slackMessageTimestamp(chatId, opts.replyToMessageId) : undefined;
     const threadTs = opts?.replyInThread ? replyTs : undefined;
     if (text && replyTs && !threadTs) {
@@ -266,26 +265,45 @@ export class SlackChannel implements Channel {
       if (permalink) text = `[↪ Original message](${permalink})\n\n${text}`;
     }
     const users = [...new Set(opts?.atUserIds ?? [])].filter(isSlackUserId);
-    const messages = slackMessageBlocks(text);
+    const uploads = new Map<string, string | undefined>();
+    const messages = await slackMessageBlocks(text, async (file) => {
+      if (!uploads.has(file)) {
+        try {
+          uploads.set(file, await uploadSlackInlineImage(this.client, file));
+        } catch (err) {
+          uploads.set(file, undefined);
+          logger.warn("Slack inline image upload failed", { chatId, error: (err as Error).message });
+        }
+      }
+      return uploads.get(file);
+    });
     if (!messages.length && users.length) messages.push([]);
     let messageId = "";
+    const inlined = new Set<string>();
     for (const [index, blocks] of messages.entries()) {
       const mentions = index === 0 ? users : [];
       try {
         messageId = await this.postReplyBlocks(chatId, threadTs, blocks, mentions);
+        for (const block of blocks) {
+          if ("slack_file" in block) inlined.add(block.slack_file.id);
+        }
       } catch (err) {
-        // Slack can reject an image it cannot fetch. Keep the text and URLs
-        // when the API positively rejected the post, so a timeout never retries it.
+        // Retry only if Slack positively rejected the post. Preserve URLs and
+        // leave local images eligible for the ordinary attachment path below.
         if ((err as { data?: { error?: string } }).data?.error !== "invalid_blocks" ||
             !blocks.some((block) => block.type === "image")) throw err;
-        const fallback = blocks.map((block) => block.type === "markdown"
-          ? block.text : `${block.alt_text} • <${block.image_url}>`).join("\n\n");
+        const fallback = blocks.map((block) => {
+          if (block.type === "markdown") return block.text.replace(/^[\r\n]+|[\r\n]+$/g, "");
+          return "image_url" in block ? `${block.alt_text} • <${block.image_url}>` : block.alt_text;
+        }).join("\n\n");
         for (const [i, text] of slackMarkdownChunks(fallback).entries()) {
           messageId = await this.postReplyBlocks(chatId, threadTs, [{ type: "markdown", text }], i === 0 ? mentions : []);
         }
       }
     }
-    for (const file of reply.files) {
+    for (const file of new Set([...uploads.keys(), ...(opts?.files ?? [])])) {
+      const inlineId = uploads.get(file);
+      if (inlineId && inlined.has(inlineId)) continue;
       try {
         const id = await uploadSlackFile(this.client, chatId, file, threadTs);
         messageId ||= id;

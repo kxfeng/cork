@@ -3,33 +3,34 @@ import os from "node:os";
 import path from "node:path";
 import type { FilesInfoResponse, WebClient } from "@slack/web-api";
 import { getLogger } from "../../logger.js";
-import { scanImages } from "../markdown.js";
 import { isSlackTimestamp, slackMessageId, type SlackFile } from "./message.js";
 
 const logger = getLogger("slack");
 const MEDIA_DIR = path.join(os.tmpdir(), "cork-media");
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 
-export function slackReplyFiles(content: string, files: string[]): { text: string; files: string[] } {
-  const refs = scanImages(content).refs;
-  let text = content;
-  for (const ref of refs.slice().reverse()) {
-    text = text.slice(0, ref.start) + text.slice(ref.end);
-  }
-  return { text: text.trim(), files: [...new Set([...refs.map((ref) => ref.path), ...files])] };
+async function uploadSlackFileRecord(
+  client: WebClient, filePath: string, destination?: { channel_id: string; thread_ts?: string },
+) {
+  const args = { file: filePath, filename: path.basename(filePath) };
+  const result = await client.filesUploadV2(destination ? { ...args, ...destination } : args);
+  const file = result.files.flatMap((entry) => entry.files ?? [])[0];
+  if (!file?.id) throw new Error("Slack did not return an uploaded file ID.");
+  return { id: file.id, shares: file.shares };
+}
+
+export async function uploadSlackInlineImage(client: WebClient, filePath: string): Promise<string> {
+  // Don't share the file in a channel here: that would create a second post.
+  // The reply's image block references the private upload by its file ID.
+  return (await uploadSlackFileRecord(client, filePath)).id;
 }
 
 export async function uploadSlackFile(
   client: WebClient, chatId: string, filePath: string, threadTs?: string
 ): Promise<string> {
-  const args = {
-    channel_id: chatId,
-    file: filePath,
-    filename: path.basename(filePath),
-  };
-  const result = await client.filesUploadV2(threadTs ? { ...args, thread_ts: threadTs } : args);
-  const file = result.files.flatMap((entry) => entry.files ?? [])[0];
-  if (!file?.id) throw new Error("Slack did not return an uploaded file ID.");
+  const file = await uploadSlackFileRecord(client, filePath, {
+    channel_id: chatId, ...(threadTs ? { thread_ts: threadTs } : {}),
+  });
   const shares: NonNullable<FilesInfoResponse["file"]>["shares"] = file.shares;
   let ts = shares?.public?.[chatId]?.[0]?.ts ?? shares?.private?.[chatId]?.[0]?.ts;
   if (!ts) {

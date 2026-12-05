@@ -62,10 +62,11 @@ log("subprocess_started", { sockPath });
 const channelName = process.env.CORK_CHANNEL_NAME || "lark";
 const platform = channelName.charAt(0).toUpperCase() + channelName.slice(1);
 const slackReplyImages =
-  "For an image between paragraphs in one Slack message, put " +
-  "`![Description](https://example.com/image.png)` on its own line in `text` using a publicly accessible image URL. " +
-  "For local images, videos, and other files, pass their absolute paths in `files`. " +
-  "Cork uploads them as separate attachments after the text.";
+  "For an image between paragraphs in one Slack message, put `![Description](/abs/image.png)` " +
+  "or `![Description](https://example.com/image.png)` on its own line in `text`. " +
+  "Use an absolute path to a local PNG, JPEG, or GIF (wrap paths with spaces in `<...>`), " +
+  "or a publicly accessible image URL. For separate attachments, pass absolute paths in `files`; " +
+  "do not also list images already referenced in `text`.";
 
 // Who this bot is, so the model can tell which @ in a message is addressed to
 // it. Left out entirely when the daemon did not know yet: an empty id would

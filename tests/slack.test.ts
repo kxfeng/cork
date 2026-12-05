@@ -234,36 +234,6 @@ describe("Slack Socket Mode channel", () => {
     expect(mocks.post).toHaveBeenCalledOnce();
   });
 
-  it("uploads a local Markdown image, a video and a document to the reply thread", async () => {
-    const { channel } = await openChannel();
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cork-slack-media-"));
-    const image = path.join(dir, "chart.png");
-    const video = path.join(dir, "clip.mp4");
-    const document = path.join(dir, "report.pdf");
-    await fs.writeFile(image, "fixture");
-    try {
-      mocks.upload.mockResolvedValue({ files: [{ files: [{
-        id: "FTEST", shares: { private: { [chat]: [{ ts: posted }] } },
-      }] }] });
-      const result = await channel.sendReply(chat, `Results\n\n![Chart](<${image}>)`, {
-        replyToMessageId: `${chat}:${root}`, replyInThread: true,
-        files: [image, video, document],
-      });
-      expect(mocks.post).toHaveBeenCalledWith(expect.objectContaining({
-        channel: chat, thread_ts: root, markdown_text: "Results",
-      }));
-      expect(mocks.upload.mock.calls.map(([args]) => args)).toEqual(
-        [image, video, document].map((file) => ({
-          channel_id: chat, thread_ts: root, file, filename: path.basename(file),
-        }))
-      );
-      expect(result.messageId).toBe(`${chat}:${posted}`);
-      expect(mocks.fileInfo).not.toHaveBeenCalled();
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it("uploads a standalone screenshot in its thread and propagates upload failures", async () => {
     const { channel } = await openChannel();
     const file = "/tmp/screen.png";
@@ -330,6 +300,108 @@ describe("Slack Socket Mode channel", () => {
         await fs.rmdir(path.dirname(file));
       }
     }
+  });
+});
+
+describe("Slack inline local images", () => {
+  let dir: string;
+  let image: string;
+  const thread = { replyToMessageId: `${chat}:${root}`, replyInThread: true };
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "cork-slack-media-"));
+    image = path.join(dir, "my image.PNG");
+    await fs.writeFile(image, "fixture");
+  });
+
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("interleaves local and public images in one thread message and sends other files after it", async () => {
+    const { channel } = await openChannel();
+    const files = [image, path.join(dir, "clip.mp4"), path.join(dir, "report.pdf")];
+    const text = ["Before", `![Chart](<${image}>)`, "Between", "![Web](https://example.com/chart.png)",
+      `![Again](<${image}>)`, "After"].join("\n\n");
+
+    expect(await channel.sendReply(chat, text, { ...thread, files })).toEqual({ messageId: `${chat}:${posted}` });
+    expect(mocks.post).toHaveBeenCalledOnce();
+    expect(mocks.post).toHaveBeenCalledWith(expect.objectContaining({
+      channel: chat, thread_ts: root,
+      blocks: [
+        { type: "markdown", text: "Before\n\n" },
+        { type: "image", slack_file: { id: "FTEST" }, alt_text: "Chart" },
+        { type: "markdown", text: "\n\nBetween\n\n" },
+        { type: "image", image_url: "https://example.com/chart.png", alt_text: "Web" },
+        { type: "image", slack_file: { id: "FTEST" }, alt_text: "Again" },
+        { type: "markdown", text: "\n\nAfter" },
+      ],
+    }));
+    expect(mocks.upload.mock.calls.map(([args]) => args)).toEqual([
+      { file: image, filename: "my image.PNG" },
+      ...files.slice(1).map((file) => ({ channel_id: chat, thread_ts: root, file, filename: path.basename(file) })),
+    ]);
+    const [privateUpload, attachment] = mocks.upload.mock.invocationCallOrder;
+    const [post] = mocks.post.mock.invocationCallOrder;
+    expect(privateUpload).toBeLessThan(post);
+    expect(post).toBeLessThan(attachment);
+  });
+
+  it("posts an image-only reply in the channel with a nonempty alt text", async () => {
+    const { channel } = await openChannel();
+    expect(await channel.sendReply(chat, `![](<${image}>)`)).toEqual({ messageId: `${chat}:${posted}` });
+    expect(mocks.post).toHaveBeenCalledExactlyOnceWith({
+      channel: chat, unfurl_links: false, unfurl_media: false, text: "Image",
+      blocks: [{ type: "image", slack_file: { id: "FTEST" }, alt_text: "Image" }],
+    });
+    expect(mocks.upload).toHaveBeenCalledOnce();
+    expect(mocks.fileInfo).not.toHaveBeenCalled();
+  });
+
+  it("does not upload examples, missing paths or non-image files referenced in Markdown", async () => {
+    const { channel } = await openChannel();
+    const doc = path.join(dir, "report.pdf");
+    await fs.writeFile(doc, "fixture");
+    const ref = `![](<${image}>)`;
+    const text = ["```md", ref, "```", "`" + ref + "`", "\\" + ref,
+      `![](${path.join(dir, "missing.png")})`, `![](${doc})`, "![](relative.png)"].join("\n");
+    await channel.sendReply(chat, text);
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ markdown_text: text }));
+  });
+
+  it("falls back to a thread attachment if Slack rejects the image block", async () => {
+    const { channel } = await openChannel();
+    mocks.post.mockRejectedValueOnce({ data: { error: "invalid_blocks" } });
+    expect(await channel.sendReply(chat, `Before\n\n![Chart](<${image}>)\n\nAfter`, thread))
+      .toEqual({ messageId: `${chat}:${posted}` });
+    expect(mocks.post).toHaveBeenCalledTimes(2);
+    expect(mocks.post).toHaveBeenLastCalledWith(expect.objectContaining({
+      channel: chat, thread_ts: root, markdown_text: "Before\n\nChart\n\nAfter",
+    }));
+    expect(mocks.upload.mock.calls.map(([args]) => args)).toEqual([
+      { file: image, filename: "my image.PNG" },
+      { file: image, filename: "my image.PNG", channel_id: chat, thread_ts: root },
+    ]);
+  });
+
+  it("keeps the prose and tries an attachment when the private upload fails", async () => {
+    const { channel } = await openChannel();
+    mocks.upload.mockRejectedValueOnce(new Error("Upload failed"));
+    await channel.sendReply(chat, `Before\n\n![Chart](<${image}>)\n\nAfter`, thread);
+    expect(mocks.post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      channel: chat, thread_ts: root, markdown_text: "Before\n\nImage: Chart\n\nAfter",
+    }));
+    expect(mocks.upload).toHaveBeenCalledTimes(2);
+    expect(mocks.upload).toHaveBeenLastCalledWith(expect.objectContaining({ channel_id: chat, thread_ts: root }));
+  });
+
+  it("does not repost or share the private upload when message delivery is uncertain", async () => {
+    const { channel } = await openChannel();
+    mocks.post.mockRejectedValueOnce(new Error("Timeout"));
+    await expect(channel.sendReply(chat, `![](<${image}>)`)).rejects.toThrow("Timeout");
+    expect(mocks.post).toHaveBeenCalledOnce();
+    expect(mocks.upload).toHaveBeenCalledExactlyOnceWith({ file: image, filename: "my image.PNG" });
   });
 });
 
