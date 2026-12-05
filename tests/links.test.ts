@@ -424,11 +424,26 @@ describe("linked chats in /status", () => {
       terminal: "t",
       linked,
     });
-    const line = text.split("\n").find((l) => l.startsWith("Linked chats"))!;
-    expect(line).toContain("Linked chats (10)");
-    expect(line).toContain("Group 7");
-    expect(line).not.toContain("Group 8");
-    expect(line).toContain("… and 2 more");
+    const lines = text.split("\n");
+    const at = lines.indexOf("Linked chats (10):");
+    expect(at).toBeGreaterThan(-1);
+    expect(lines.slice(at + 1)).toEqual([
+      ...Array.from({ length: 8 }, (_, i) => `- Group ${i}`),
+      "- … and 2 more",
+    ]);
+    expect(text).not.toContain("oc_g");
+  });
+
+  it("puts a single chat on one line, by its title and never its id", async () => {
+    const { formatStatusMarkdown, linkedChats } = await import("../src/session/status.js");
+    saveSession("main", meta("oc_main"));
+    saveSession("g", meta("oc_g", { chatName: "oc_g", linkTo: "main" }));
+    const text = formatStatusMarkdown({
+      key: "main", chatName: "x", channel: "lark", chatType: "p2p", isThread: false,
+      mentionRequired: true, workspace: "/tmp", sessionId: "s", claudeContext: "-",
+      terminal: "t", linked: linkedChats("main"),
+    });
+    expect(text.split("\n").at(-1)).toBe("Linked chat: (unnamed chat)");
   });
 
   it("says nothing when no chat is linked", async () => {

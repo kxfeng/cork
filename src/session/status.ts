@@ -12,10 +12,18 @@ export interface LinkedChat {
 /** How many linked chats `/status` names before it only counts the rest. */
 export const STATUS_LINKS_SHOWN = 8;
 
+/** Shown for a linked chat whose title cork has not learned yet. */
+export const UNNAMED_CHAT = "(unnamed chat)";
+
 /** The chats linked to a session, by name. */
 export function linkedChats(key: string): LinkedChat[] {
   return linkedInto(listSessions(), key)
-    .map(({ meta }) => ({ chatId: meta.chatId, chatName: meta.chatName || meta.chatId }))
+    .map(({ meta }) => ({
+      chatId: meta.chatId,
+      // The chat's own title as the platform gives it; never the id, which
+      // says nothing to a person reading the list.
+      chatName: meta.chatName && meta.chatName !== meta.chatId ? meta.chatName : UNNAMED_CHAT,
+    }))
     .sort((a, b) => a.chatName.localeCompare(b.chatName));
 }
 
@@ -80,15 +88,14 @@ export function formatStatusMarkdown(s: SessionStatus): string {
   lines.push(`Claude session: \`${s.sessionId}\``);
   lines.push(`Claude context: \`${s.claudeContext}\``);
   lines.push(`Terminal: \`${s.terminal}\``);
-  if (s.linked.length) {
-    // A chat line, not a page: past a handful, the count says enough.
-    const shown = s.linked
-      .slice(0, STATUS_LINKS_SHOWN)
-      .map((c) => `${c.chatName} (\`${c.chatId}\`)`);
-    const more = s.linked.length - shown.length;
-    lines.push(
-      `Linked chats (${s.linked.length}): ${shown.join(", ")}${more > 0 ? `, … and ${more} more` : ""}`
-    );
+  if (s.linked.length === 1) {
+    lines.push(`Linked chat: ${s.linked[0].chatName}`);
+  } else if (s.linked.length > 1) {
+    // One chat per line; past a handful, the count says enough.
+    lines.push(`Linked chats (${s.linked.length}):`);
+    for (const c of s.linked.slice(0, STATUS_LINKS_SHOWN)) lines.push(`- ${c.chatName}`);
+    const more = s.linked.length - STATUS_LINKS_SHOWN;
+    if (more > 0) lines.push(`- … and ${more} more`);
   }
   return lines.join("\n");
 }

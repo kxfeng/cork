@@ -299,6 +299,10 @@
       /* Shown for context, not to be changed — see the rename dialog. */
       label.f input:disabled { color: var(--dim); background: #0d0d11; cursor: default; }
       .mbox p.hint { margin: 0 0 16px; }
+      /* Linked chats: one name per line, cut short rather than wrapped; the
+         full name is in the tooltip. */
+      ul.linked { list-style: none; margin: 0 0 16px; padding: 0; font-size: 12px; line-height: 1.8; }
+      ul.linked li { color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       dl.info dt { color: var(--dim); }
       dl.info dd {
         margin: 0;
@@ -868,11 +872,11 @@
           html:
             `<p class="hint">Messages from these chats come to this session, ` +
             `and it answers in them. Change links by asking the session.</p>` +
-            '<dl class="info">' +
+            '<ul class="linked">' +
             (s.linked || [])
-              .map((c) => `<dt>${escapeHtml(c.chatName)}</dt><dd>${escapeHtml(c.chatId)}</dd>`)
+              .map((c) => `<li title="${escapeHtml(c.chatName)}">${escapeHtml(c.chatName)}</li>`)
               .join("") +
-            "</dl>",
+            "</ul>",
         });
       }
 

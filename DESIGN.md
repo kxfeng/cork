@@ -207,8 +207,11 @@ answers in it through the reply tool's `chatId`.
 - **Seeing links**: cork web does not list a linked chat's record — there is
   nothing to open or start; its conversation is in the target's pane. A session
   chats are linked to shows a link button with their count in its header,
-  opening the list (read only). `/status` in the target's chat names up to 8 of
-  them and counts the rest.
+  opening the list (read only): one chat title per line, cut short with an
+  ellipsis rather than wrapped. `/status` in the target's chat puts a single
+  linked chat on one line, and several as a list of up to 8 with the rest
+  counted. Both show the chat's own title as the platform gives it, never its
+  id; a chat whose title cork has not learned yet reads `(unnamed chat)`.
 
 ## 3. Communication Protocol
 
