@@ -470,21 +470,23 @@ export class CorkDaemon {
       answer(false);
       return;
     }
-    // A thread session's own chat gets the reply in its thread; any other
-    // chat gets it as an ordinary message, or as a reply to the quote.
-    const replyOpts =
-      chatId === ownChat
-        ? this.replyTarget(session, msg.replyToMessageId)
-        : msg.replyToMessageId
-          ? { replyToMessageId: msg.replyToMessageId, replyInThread: false }
-          : undefined;
+    const ownedThread = chatId === ownChat ? this.threadReplyOpts(session) : undefined;
+    const quote = msg.replyToMessageId;
+    // A main session only replies in a thread when it quotes a message there.
+    // Lark's native reply handles that itself; Slack needs the remembered root.
+    const slackRoot = !ownedThread && quote && channel.name === "slack"
+      ? this.router.sessionManager.inboundThreadRoot(sessionKey, chatId, quote)
+      : undefined;
+    const replyOpts = ownedThread ?? (quote
+      ? { replyToMessageId: slackRoot ?? quote, replyInThread: !!slackRoot }
+      : undefined);
 
     logger.info("forwarding reply", {
       sessionKey,
       channel: channel.name,
       chatId,
       threadId: session.meta.threadId,
-      inThread: !!replyOpts,
+      inThread: replyOpts?.replyInThread === true,
       contentLen: content.length,
       files: msg.files?.length ?? 0,
       at: !!msg.at,
@@ -588,35 +590,6 @@ export class CorkDaemon {
       .catch((err) => {
         logger.error("failed to send session message", { err });
       });
-  }
-
-  /**
-   * Reply options routing a reply back into a thread session's thread (via
-   * im.message.reply on the last inbound message), or undefined for a
-   * whole-chat session. Shared by model replies, permission prompts and errors.
-   */
-  /**
-   * Which message this reply should quote, if any.
-   *
-   * A thread session addresses its thread and nothing else, so a quote the
-   * model asked for is dropped there. That is not deference lost: a thread
-   * renders every reply the same way, flat and with no sign of what was
-   * quoted, so honouring the request could only change which thread the reply
-   * lands in — never what anyone sees. Outside a thread the quote is visible
-   * and is the entire point, and there is nothing to conflict with.
-   */
-  private replyTarget(
-    session: {
-      meta: { threadId?: string; threadRootId?: string };
-      lastInboundMessageId?: string;
-    },
-    requested?: string
-  ): { replyToMessageId: string; replyInThread: boolean } | undefined {
-    const thread = this.threadReplyOpts(session);
-    if (thread) return thread;
-    return requested
-      ? { replyToMessageId: requested, replyInThread: false }
-      : undefined;
   }
 
   /**

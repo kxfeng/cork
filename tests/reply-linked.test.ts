@@ -18,8 +18,11 @@ interface Sent {
 }
 
 function daemonWith(opts: {
+  platform?: "lark" | "slack";
+  dedicatedThreadRoot?: string;
   linked?: string[];
   inbound?: Record<string, string>;
+  inboundRoots?: Record<string, string>;
   lookup?: Record<string, string>;
 }) {
   const sent: Sent[] = [];
@@ -27,7 +30,7 @@ function daemonWith(opts: {
   const lookups: string[] = [];
   const daemon = Object.create(CorkDaemon.prototype) as any;
   const channel = {
-    name: "lark",
+    name: opts.platform ?? "lark",
     sendReply: async (chatId: string, _text: string, o?: SendReplyOptions) => {
       sent.push({ chatId, opts: o });
       return { messageId: "om_sent" };
@@ -39,11 +42,16 @@ function daemonWith(opts: {
   };
   daemon.router = {
     sessionManager: {
-      getSessionByKey: () => ({ key: "s1", meta: { chatId: "oc_own", channel: "lark" } }),
+      getSessionByKey: () => ({ key: "s1", meta: {
+        chatId: "oc_own", channel: channel.name,
+        ...(opts.dedicatedThreadRoot ? { threadId: "dedicated", threadRootId: opts.dedicatedThreadRoot } : {}),
+      } }),
       takePendingReactions: () => [],
       mayReplyTo: (_k: string, chatId: string) =>
         chatId === "oc_own" || (opts.linked ?? []).includes(chatId),
       inboundChat: (_k: string, id: string) => opts.inbound?.[id],
+      inboundThreadRoot: (_k: string, chatId: string, id: string) =>
+        opts.inbound?.[id] === chatId ? opts.inboundRoots?.[id] : undefined,
     },
   };
   daemon.udsServer = { sendToChannel: (_k: string, m: { ok: boolean }) => results.push(m) };
@@ -63,6 +71,38 @@ async function reply(d: ReturnType<typeof daemonWith>, extra: Partial<ReplyMessa
   await vi.waitFor(() => expect(d.results).toHaveLength(1));
   return d.results[0].ok;
 }
+
+describe("model replies to threads", () => {
+  it("uses the quoted Slack message's root, not another thread or the reply's timestamp", async () => {
+    const d = daemonWith({
+      platform: "slack", inbound: { child: "oc_own", otherChild: "oc_own" },
+      inboundRoots: { child: "root", otherChild: "otherRoot" },
+    });
+    expect(await reply(d, { replyToMessageId: "child" })).toBe(true);
+    expect(d.sent[0].opts).toMatchObject({ replyToMessageId: "root", replyInThread: true });
+    expect(d.lookups).toEqual([]);
+  });
+
+  it.each([undefined, "old", "topLevel"])("does not open a Slack thread for quote %s", async (quote) => {
+    const d = daemonWith({ platform: "slack", inbound: { topLevel: "oc_own", child: "oc_own" },
+      inboundRoots: { child: "root" } });
+    expect(await reply(d, { replyToMessageId: quote })).toBe(true);
+    expect(d.sent[0].opts?.replyInThread).toBe(quote ? false : undefined);
+    expect(d.sent[0].opts?.replyToMessageId).toBe(quote);
+  });
+
+  it("lets Lark's native reply route a quoted child", async () => {
+    const d = daemonWith({ inbound: { child: "oc_own" }, inboundRoots: { child: "root" } });
+    expect(await reply(d, { replyToMessageId: "child" })).toBe(true);
+    expect(d.sent[0].opts).toMatchObject({ replyToMessageId: "child", replyInThread: false });
+  });
+
+  it("still sends a bare reply from a dedicated thread to that thread", async () => {
+    const d = daemonWith({ platform: "slack", dedicatedThreadRoot: "root" });
+    expect(await reply(d, {})).toBe(true);
+    expect(d.sent[0].opts).toMatchObject({ replyToMessageId: "root", replyInThread: true });
+  });
+});
 
 describe("reply to a linked chat", () => {
   it("goes to the session's own chat when no chat is named", async () => {

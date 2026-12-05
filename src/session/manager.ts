@@ -501,15 +501,14 @@ export function channelMeta(
   message: IncomingMessage,
   chatName = message.chatName
 ): Record<string, string> {
+  const threadId = message.sourceThreadId ?? message.threadId;
   return {
     chatId: message.chatId,
     // Which chat this is by name: a session can get messages from chats linked
     // to it, and the id alone does not say which one a person means.
     ...(chatName && chatName !== message.chatId ? { chatName } : {}),
-    // Only on a message in a thread. A thread's own session needs no telling,
-    // but a session a chat is linked to gets all its threads at once, with no
-    // thread seeded; the id is what lets it read a thread's history.
-    ...(message.threadId ? { threadId: message.threadId } : {}),
+    // Still visible when this thread is handled by a main or linked session.
+    ...(threadId ? { threadId } : {}),
     senderId: message.senderId,
     messageId: message.messageId,
     // Omitted rather than blank when unresolved — an empty attribute would
@@ -682,8 +681,10 @@ interface PendingReaction {
   chatId?: string;
 }
 
-/** How many delivered message ids a session remembers the chat of. */
-const INBOUND_CHATS_MAX = 500;
+/** How many delivered message ids a session remembers for reply routing. */
+const INBOUND_MESSAGES_MAX = 500;
+
+type InboundAddress = { chatId: string; threadRootId?: string };
 
 interface ActiveSession {
   key: string;
@@ -701,13 +702,8 @@ interface ActiveSession {
    * the model's reply back into the right thread (im.message.reply). Updated
    * on each real dispatch; not touched by synthetic system messages. */
   lastInboundMessageId?: string;
-  /**
-   * Message id → chat, for the messages delivered to this session lately. A
-   * reply quoting one lands in that message's chat whatever else it says, so
-   * the daemon checks the quote against the chat the reply is meant for. Kept
-   * in memory only; an id it has forgotten is looked up from the channel.
-   */
-  inboundChats?: Map<string, string>;
+  /** In-memory destinations of recently delivered messages, keyed by message ID. */
+  inboundMessages?: Map<string, InboundAddress>;
   /** Per-session transcript watcher — created at spawn, stopped at killTmux. */
   transcriptWatcher?: TranscriptWatcher;
 }
@@ -1148,13 +1144,20 @@ export class SessionManager extends EventEmitter {
 
   /** The chat of a message delivered to this session lately, if remembered. */
   inboundChat(key: string, messageId: string): string | undefined {
-    return this.sessions.get(key)?.inboundChats?.get(messageId);
+    return this.sessions.get(key)?.inboundMessages?.get(messageId)?.chatId;
   }
 
-  private rememberInbound(session: ActiveSession, messageId: string, chatId: string): void {
-    const map = (session.inboundChats ??= new Map());
-    map.set(messageId, chatId);
-    if (map.size > INBOUND_CHATS_MAX) map.delete(map.keys().next().value!);
+  /** A forgotten message has no thread destination; never use another chat's root. */
+  inboundThreadRoot(key: string, chatId: string, messageId: string): string | undefined {
+    const address = this.sessions.get(key)?.inboundMessages?.get(messageId);
+    return address?.chatId === chatId ? address.threadRootId : undefined;
+  }
+
+  private rememberInbound(session: ActiveSession, message: IncomingMessage): void {
+    const { messageId, chatId, threadRootId } = message;
+    const map = (session.inboundMessages ??= new Map());
+    map.set(messageId, { chatId, threadRootId });
+    if (map.size > INBOUND_MESSAGES_MAX) map.delete(map.keys().next().value!);
   }
 
   /** Every record, the in-memory copy where there is one. */
@@ -1284,15 +1287,12 @@ export class SessionManager extends EventEmitter {
     if (message.chatName) {
       session.meta.chatName = message.chatName;
     }
-    if (message.threadRootId) {
-      // Written every time rather than only when missing: the value is
-      // constant for a thread, so this costs one assignment inside a save that
-      // was happening anyway, and it repairs sessions recorded before the
-      // field existed without a migration.
+    if (message.threadId && message.threadRootId) {
+      // Only a dedicated thread session owns a persistent reply destination.
       session.meta.threadRootId = message.threadRootId;
     }
     saveSession(key, session.meta);
-    this.rememberInbound(session, message.messageId, message.chatId);
+    this.rememberInbound(session, message);
 
     const udsMsg: QueuedMessage = {
       chatId: message.chatId,
@@ -1324,7 +1324,7 @@ export class SessionManager extends EventEmitter {
     // Its own idle clock: a session handling a linked chat is in use.
     target.meta.lastActiveAt = new Date().toISOString();
     saveSession(to, target.meta);
-    this.rememberInbound(target, message.messageId, message.chatId);
+    this.rememberInbound(target, message);
 
     this.deliver(target, {
       chatId: message.chatId,

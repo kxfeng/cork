@@ -241,9 +241,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
               "quote showing who was replied to and a snippet of what they " +
               "said, which is worth doing in a busy group where a bare reply " +
               "reads as unattached — and worth skipping in a quiet chat, where " +
-              "quoting every message is noise. Note that quoting a message " +
-              "which already has a thread pulls the reply into that thread, " +
-              "out of the main chat.",
+              "quoting every message is noise. " + (channelName === "slack"
+                ? "To reply in an existing thread, quote a message received inside it, not its root. " +
+                  "If Cork no longer remembers that message's thread, the reply quotes it from the main chat."
+                : "Quoting a message inside an existing thread can send the reply into that thread."),
           },
           at: {
             type: "array",

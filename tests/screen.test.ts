@@ -34,9 +34,9 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function setup(name: "lark" | "slack" = "lark") {
+async function setup(name: "lark" | "slack" = "lark", threadSessions?: boolean) {
   const { MessageRouter } = await import("../src/dispatcher/router.js");
-  const router = new MessageRouter({ defaultWorkspace: dir, channels: {} } as never);
+  const router = new MessageRouter({ defaultWorkspace: dir, channels: { [name]: { threadSessions } } } as never);
   const dispatch = vi.spyOn(router.sessionManager, "dispatch").mockResolvedValue(undefined);
   const sendReply = vi.fn().mockResolvedValue({ messageId: "om_text" });
   const sendImage = vi.fn().mockResolvedValue({ messageId: "om_image" });
@@ -76,7 +76,7 @@ it("keeps physical row/column positions and ANSI backgrounds in the PNG", async 
 });
 
 describe("/screen", () => {
-  it("screenshots the Slack thread and supports a text-only reply without a custom command", async () => {
+  it("screenshots the shared Slack pane and returns the result in the originating thread", async () => {
     const { router, dispatch, channel, sendImage, sendReply } = await setup("slack");
     const root = "CDEV:1796440000.000001";
     const message: IncomingMessage = {
@@ -84,7 +84,7 @@ describe("/screen", () => {
       threadId: "1796440000.000001", threadRootId: root, messageId: "CDEV:1796440000.000002",
       text: "!screen", commandText: slackCommandText("!screen", new Set()),
     };
-    await createPane(router.sessionManager.ensureSession(message).key);
+    await createPane(router.sessionManager.ensureSession({ ...message, threadId: undefined, threadRootId: undefined }).key);
     expect(await router.handleMessage(channel, message)).toEqual({ syncReplied: true });
     expect(sendImage).toHaveBeenCalledExactlyOnceWith("CDEV", expect.any(String), {
       replyToMessageId: root, replyInThread: true,
@@ -104,7 +104,7 @@ describe("/screen", () => {
   }, 20_000);
 
   it.each([undefined, "omt_thread"])("sends a PNG only to its originating chat/thread (%s)", async (threadId) => {
-    const { router, dispatch, channel, sendImage, sendReply } = await setup();
+    const { router, dispatch, channel, sendImage, sendReply } = await setup("lark", true);
     const incoming = { ...msg, threadId };
     const session = router.sessionManager.ensureSession(incoming);
     await createPane(session.key);
@@ -126,8 +126,8 @@ describe("/screen", () => {
     expect(sendReply).not.toHaveBeenCalled();
   });
 
-  it("does not use the group pane for a thread that has no running pane", async () => {
-    const { router, dispatch, channel, sendImage, sendReply } = await setup();
+  it("does not use the group pane for a dedicated thread with no running pane", async () => {
+    const { router, dispatch, channel, sendImage, sendReply } = await setup("lark", true);
     await createPane(router.sessionManager.ensureSession(msg).key);
     await router.handleMessage(channel, { ...msg, threadId: "omt_thread" });
     expect(sendReply).toHaveBeenCalledExactlyOnceWith(msg.chatId, expect.stringContaining("No running pane"),
@@ -137,7 +137,7 @@ describe("/screen", () => {
   });
 
   it("removes the temporary PNG after delivery fails and replies in-thread without the error details", async () => {
-    const { router, dispatch, channel, sendImage, sendReply } = await setup();
+    const { router, dispatch, channel, sendImage, sendReply } = await setup("lark", true);
     const incoming = { ...msg, threadId: "omt_thread" };
     const session = router.sessionManager.ensureSession(incoming);
     await createPane(session.key);

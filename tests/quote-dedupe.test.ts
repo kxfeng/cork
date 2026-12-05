@@ -11,11 +11,12 @@ const OWNER = "ou_owner";
 const GUEST = "ou_guest";
 const BOT = "ou_bot";
 
-function makeCtx() {
+function makeCtx(threadSessions?: boolean) {
   const dispatched: string[] = [];
   const removed: string[] = [];
+  const fetchThreadMessages = vi.fn().mockResolvedValue([]);
   const ctx = {
-    config: { owners: [OWNER], allows: [GUEST], ackEmoji: "" },
+    config: { owners: [OWNER], allows: [GUEST], ackEmoji: "", threadSessions },
     channel: {
       markEventReceived: () => {},
       fetchChatName: async () => "Chat",
@@ -23,12 +24,14 @@ function makeCtx() {
       noticeMissingMembersScope: async () => {},
       getUserName: async () => "Someone",
       fetchMessage: async (id: string) => ({
+        messageId: id,
         msgType: "text",
         content: JSON.stringify({ text: `content of ${id}` }),
         senderId: OWNER,
         senderType: "user",
         createTime: Date.now(),
       }),
+      fetchThreadMessages,
       botOpenId: BOT,
       botAppId: "cli_bot",
       ensureBotOpenId: async () => BOT,
@@ -51,7 +54,7 @@ function makeCtx() {
   const fn = createEventDispatcher(ctx).handles.get("im.message.receive_v1") as (
     d: unknown
   ) => Promise<void>;
-  return { fn, dispatched, removed };
+  return { fn, dispatched, removed, fetchThreadMessages };
 }
 
 let n = 0;
@@ -86,6 +89,16 @@ afterEach(() => vi.useRealTimers());
 async function settle() {
   await vi.advanceTimersByTimeAsync(QUOTE_WAIT_MS + 50);
 }
+
+it.each([undefined, false, true])("only seeds Lark threads when enabled (%s)", async (enabled) => {
+  const { fn, dispatched, fetchThreadMessages } = makeCtx(enabled);
+  const incoming = msg({ thread: "omt_1", parent: "om_root" });
+  const pending = fn(incoming.event);
+  await settle();
+  await pending;
+  expect(dispatched).toEqual([incoming.id]);
+  expect(fetchThreadMessages).toHaveBeenCalledTimes(enabled === true ? 1 : 0);
+});
 
 describe("a message quoted by a later one from the same person", () => {
   it("is dropped when the quote arrives while it waits, and its ack taken back", async () => {

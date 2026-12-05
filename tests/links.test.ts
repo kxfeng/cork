@@ -393,6 +393,40 @@ describe("commands in a linked chat", () => {
   });
 });
 
+describe("thread session routing", () => {
+  it.each([
+    { channel: "slack", threadSessions: undefined, separate: false },
+    { channel: "lark", threadSessions: undefined, separate: false },
+    { channel: "slack", threadSessions: true, separate: true },
+    { channel: "lark", threadSessions: true, separate: true },
+    { channel: "telegram", threadSessions: undefined, separate: true },
+  ])("routes $channel threads with threadSessions=$threadSessions", async ({ channel, threadSessions, separate }) => {
+    const { MessageRouter } = await import("../src/dispatcher/router.js");
+    const chatId = "group";
+    const threadId = "123.000000";
+    const threadRootId = "group:123.000000";
+    saveSession("main", meta(chatId, { channel }));
+    const router = new MessageRouter({
+      defaultWorkspace: "/tmp", claude: {}, channels: { [channel]: { threadSessions } },
+    } as never);
+    const mgr = router.sessionManager;
+    vi.spyOn(mgr as any, "startSession").mockImplementation((s: any) => { s.state = "starting"; });
+    const incoming = message(chatId, { channel, threadId, threadRootId });
+
+    await router.handleMessage({ name: channel } as never, incoming);
+    const key = router.resolveSessionKey(channel, chatId, threadId);
+    expect(key === "main").toBe(!separate);
+    expect(listSessions()).toHaveLength(separate ? 2 : 1);
+    expect(mgr.getSessionByKey(key)?.messageQueue[0]?.meta.threadId).toBe(threadId);
+    expect(loadSession(key)?.threadRootId).toBe(separate ? threadRootId : undefined);
+    expect(mgr.inboundThreadRoot(key, chatId, incoming.messageId)).toBe(threadRootId);
+    expect(mgr.inboundThreadRoot(key, "other", incoming.messageId)).toBeUndefined();
+
+    router.trackPendingReaction(channel, chatId, incoming.messageId, "eyes", threadId);
+    expect(mgr.takePendingReactions(key)).toEqual([{ messageId: incoming.messageId, reactionId: "eyes" }]);
+  });
+});
+
 describe("cork session create on a linked chat", () => {
   it("is refused, pointing at cork unlink", async () => {
     const { sessionCreate } = await import("../src/commands/session.js");

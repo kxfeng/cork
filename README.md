@@ -99,7 +99,7 @@ Run `cork start`, or `cork restart` if the daemon is already running.
 
 In the bot's **Messages** tab, send `!status` to check the session. In a channel, invite the bot and send `@Cork !status`. Slack uses a leading slash for its own command picker, so run Cork commands with `!`, such as `!new`. Commands after a bot mention also accept a slash, as in `@Cork /status`. To process messages without a mention in a channel, send `@Cork !mention-off` as an owner. Slack pushes new messages over Socket Mode once the bot joins the conversation.
 
-Channel messages get replies in the main channel. Messages inside an existing Slack thread use that thread's Cork session. Cork uploads local images, videos and other attachments with `files:write`. Existing local images referenced as `![](/absolute/image.png)` are also uploaded as attachments. Public image URLs referenced as `![Caption](https://example.com/image.png)` render in the Markdown reply as Slack image blocks.
+By default, channel and thread messages share the channel's Cork session. A plain reply goes to the main channel; quoting a recently received thread message sends the reply back to that thread. On a cache miss (for example after a daemon restart), Cork quotes the message in the main channel instead. Set `channels.slack.threadSessions` to `true` for a separate session per thread. Cork uploads local images, videos and other attachments with `files:write`. Existing local images referenced as `![](/absolute/image.png)` are also uploaded as attachments. Public image URLs referenced as `![Caption](https://example.com/image.png)` render in the Markdown reply as Slack image blocks.
 
 ```bash
 cork send --channel slack --chat C0123456789 --files ./image.png ./clip.mp4 ./report.pdf
@@ -161,6 +161,7 @@ State lives under `~/.cork/`: `config.json` (created by `cork setup`), `env` (ex
 }
 ```
 
+- `channels.slack.threadSessions` and `channels.lark.threadSessions` — default to `false`: thread messages share the main chat's session, but the model still sees their thread ID. A plain model reply goes to the main chat; to reply in a thread, quote a message received inside it. Set to `true` to give each thread its own session instead. Changing this setting does not delete or merge existing sessions. Telegram topics are unchanged.
 - `idleStopHours` — stop a session nothing has happened in for this long (`0` never); the next message resumes it.
 - `owners` — may talk to the bot and run its commands. `allows` — may talk to it in every chat (`"*"` for anyone), served only in groups that have an owner in them.
 - `channels.lark.defaultMentionRequired` and `channels.slack.defaultMentionRequired` — set either to `false` to let new group sessions respond without an `@mention`. Each defaults to `true`. Existing sessions keep their saved setting. `cork session create --mentionRequired true|false` overrides the default, and `/mention-on` or `/mention-off` (Slack `!mention-on` or `!mention-off`) changes it for the current chat. Resetting a group with `/new` (Slack `!new`) reapplies the channel default. Threads follow their parent group's mention setting.

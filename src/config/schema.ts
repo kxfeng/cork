@@ -110,6 +110,8 @@ export interface LarkChannelConfig extends ChannelToggle {
   appId: string;
   appSecret: string;
   domain: "feishu" | "lark";
+  /** Give each thread its own Cork session. Defaults to false. */
+  threadSessions?: boolean;
   /** Whether new group sessions require an @mention. Defaults to true. */
   defaultMentionRequired?: boolean;
   /**
@@ -161,6 +163,8 @@ export interface SlackChannelConfig extends ChannelToggle {
   botToken: string;
   appToken: string;
   owners: string[];
+  /** Give each thread its own Cork session. Defaults to false. */
+  threadSessions?: boolean;
   /** Whether new group sessions require an @mention. Defaults to true. */
   defaultMentionRequired?: boolean;
   /** Additional people or bots may talk in a channel with an owner present. */

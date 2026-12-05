@@ -698,7 +698,7 @@ async function handleMessageEvent(
   // isn't amnesiac about a thread it just cold-joined. Later messages in the
   // thread arrive plain, one by one — and the per-message <quote> below is
   // suppressed for threads (the thread context replaces it).
-  if (threadId && !ctx.dispatcher.sessionExists?.("lark", chatId, threadId)) {
+  if (ctx.config.threadSessions === true && threadId && !ctx.dispatcher.sessionExists?.("lark", chatId, threadId)) {
     try {
       const rootId = message.root_id || message.parent_id || "";
       const root = rootId ? await ctx.channel.fetchMessage(rootId) : null;

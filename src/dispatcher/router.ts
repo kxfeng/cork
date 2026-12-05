@@ -26,6 +26,11 @@ export class MessageRouter implements Dispatcher {
   ): Promise<DispatchResult> {
     logger.debug("enqueuing message", { messageId: message.messageId, chatId: message.chatId });
     let syncReplied = false;
+    if (message.threadId && !this.sessionThreadId(message.channel, message.threadId)) {
+      // Keep the original thread visible to the model and command replies,
+      // while dispatching and serializing on the chat's main session.
+      message = { ...message, sourceThreadId: message.threadId, threadId: undefined };
+    }
     // Serialize per session (channel + chat, or thread within a chat), not per
     // chat — so different threads in one group, and different channels, run
     // concurrently instead of blocking each other, while messages within one
@@ -80,13 +85,20 @@ export class MessageRouter implements Dispatcher {
     return { syncReplied };
   }
 
+  private sessionThreadId(channel: string, threadId?: string): string | undefined {
+    if ((channel === "lark" || channel === "slack") && this.config.channels[channel]?.threadSessions !== true) {
+      return undefined;
+    }
+    return threadId;
+  }
+
   ownerNoticesIn(channel: string, chatId: string, threadId?: string): boolean {
-    return this.sessionManager.ownerNoticesIn(channel, chatId, threadId);
+    return this.sessionManager.ownerNoticesIn(channel, chatId, this.sessionThreadId(channel, threadId));
   }
 
   resolveSessionKey(channel: string, chatId: string, threadId?: string): string {
     // "" when the chat has no session yet — this only feeds log context.
-    return this.sessionManager.sessionKeyFor(channel, chatId, threadId) ?? "";
+    return this.sessionManager.sessionKeyFor(channel, chatId, this.sessionThreadId(channel, threadId)) ?? "";
   }
 
   sessionExists(channel: string, chatId: string, threadId?: string): boolean {
@@ -95,7 +107,7 @@ export class MessageRouter implements Dispatcher {
     // whole thread again. The session handling it reads a thread's history
     // when it needs to, as it does the chat's.
     if (this.sessionManager.linkOf(channel, chatId)) return true;
-    return this.sessionManager.sessionExists(channel, chatId, threadId);
+    return this.sessionManager.sessionExists(channel, chatId, this.sessionThreadId(channel, threadId));
   }
 
   getAllows(channel: string, chatId: string): string[] {
@@ -123,7 +135,7 @@ export class MessageRouter implements Dispatcher {
   ): void {
     // The session that will answer: a linked chat's ack is cleared by the
     // reply of the session it is linked to.
-    const key = this.sessionManager.deliveryKey(channel, chatId, threadId);
+    const key = this.sessionManager.deliveryKey(channel, chatId, this.sessionThreadId(channel, threadId));
     if (!key) return;
     this.sessionManager.trackPendingReaction(key, messageId, reactionId, chatId);
   }

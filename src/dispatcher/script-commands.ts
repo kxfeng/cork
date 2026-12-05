@@ -110,7 +110,7 @@ function buildEnv(
     CORK_CHAT_ID: message.chatId,
     CORK_CHAT_TYPE: message.chatType,
     CORK_CHAT_NAME: message.chatName ?? "",
-    CORK_THREAD_ID: message.threadId ?? "",
+    CORK_THREAD_ID: message.sourceThreadId ?? message.threadId ?? "",
     CORK_SENDER_ID: message.senderId,
     CORK_MESSAGE_ID: message.messageId,
     CORK_SESSION_KEY: sessionKey,

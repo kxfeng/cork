@@ -19,10 +19,9 @@ export async function setupCommand(channelName?: string): Promise<void> {
   if (!channelName || channelName === "lark") {
     console.log("\n--- Lark/Feishu Channel Setup ---\n");
     const larkConfig = await runLarkSetup();
-    const defaultMentionRequired = config.channels?.lark?.defaultMentionRequired;
-    if (defaultMentionRequired !== undefined) {
-      larkConfig.defaultMentionRequired = defaultMentionRequired;
-    }
+    const { defaultMentionRequired, threadSessions } = config.channels?.lark ?? {};
+    if (defaultMentionRequired !== undefined) larkConfig.defaultMentionRequired = defaultMentionRequired;
+    if (threadSessions !== undefined) larkConfig.threadSessions = threadSessions;
     config.channels = { ...config.channels, lark: larkConfig };
   } else if (channelName === "telegram") {
     console.log("\n--- Telegram Channel Setup ---\n");

@@ -37,7 +37,7 @@ export interface CommandResult {
  * Send a command reply to the originating thread, using its root when known.
  */
 function commandReplyTarget(message: IncomingMessage) {
-  return message.threadId
+  return (message.sourceThreadId ?? message.threadId)
     ? { replyToMessageId: message.threadRootId ?? message.messageId, replyInThread: true }
     : undefined;
 }

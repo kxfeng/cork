@@ -9,9 +9,10 @@ export interface IncomingMessage {
   senderId: string;
   text: string;
   chatName?: string;
-  /** Platform thread ID. Routes the message to a per-thread session. Absent
-   * for ordinary whole-chat messages. */
+  /** Platform thread ID used for per-thread session routing. */
   threadId?: string;
+  /** Original thread ID when the router routes this message to its chat session instead. */
+  sourceThreadId?: string;
   /**
    * Id of the message a thread hangs off. Only a message inside a thread has
    * one, and it is the only durable way to address that thread: the thread id
