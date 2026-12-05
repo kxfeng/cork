@@ -279,7 +279,7 @@ export async function uploadFile(
 export async function sendMessage(
   client: lark.Client,
   chatId: string,
-  msgType: "post" | "interactive" | "file",
+  msgType: "post" | "interactive" | "file" | "image",
   content: string,
   opts?: { replyToMessageId?: string; replyInThread?: boolean; toUser?: boolean }
 ): Promise<string> {
@@ -308,7 +308,7 @@ export async function sendMessage(
     }
     return res.data?.message_id || "";
   } catch (err) {
-    if (isContentAuditError(err)) {
+    if (msgType !== "image" && isContentAuditError(err)) {
       logger.warn("content audit failed, retrying with masked content");
       let maskedContent = maskSensitiveContent(content);
       maskedContent = appendMaskedNotice(maskedContent, msgType);

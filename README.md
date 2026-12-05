@@ -62,6 +62,7 @@ Handled by the daemon, not by Claude, and only for **owners**:
 | `/compact [instructions]` | Compact the conversation now |
 | `/exit` | End this session's Claude; the next message resumes it |
 | `/pick <n>` / `/pick esc` | Answer a dialog Claude is showing |
+| `/screen` | Send the visible tmux pane as a PNG to this Lark chat or thread. Does not start a stopped session. |
 | `/mention-on` / `/mention-off` | Whether a group needs `@bot` |
 | `/allow @someone` / `/disallow @someone` | Let people or bots talk to the bot in this chat |
 

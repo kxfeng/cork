@@ -435,6 +435,19 @@ export class LarkChannel implements Channel {
     return { messageId };
   }
 
+  async sendImage(
+    chatId: string,
+    filePath: string,
+    opts?: Pick<SendReplyOptions, "replyToMessageId" | "replyInThread">
+  ): Promise<ReplyResult> {
+    const imageKey = await uploadImage(this.client, filePath);
+    const messageId = await sendMessage(
+      this.client, chatId, "image", JSON.stringify({ image_key: imageKey }), opts
+    );
+    if (!messageId) throw new Error("Lark image reply returned no message ID");
+    return { messageId };
+  }
+
   async addReaction(
     _chatId: string,
     messageId: string,

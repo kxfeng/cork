@@ -20,7 +20,11 @@ import { formatPickerRows, type PickerRow } from "../session/model-picker.js";
 import { formatTokens, type CompactOutcome } from "../session/transcript.js";
 import { readableTime } from "../time.js";
 import { getLogger } from "../logger.js";
+import { captureScreen, renderScreen } from "../session/screen.js";
 import fs from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 const logger = getLogger("commands");
 
@@ -33,18 +37,18 @@ export interface CommandResult {
  * the triggering message was in one — so `/status` etc. answer inside the thread
  * rather than the main chat.
  */
+function commandReplyTarget(message: IncomingMessage) {
+  return message.threadId
+    ? { replyToMessageId: message.messageId, replyInThread: true }
+    : undefined;
+}
+
 function sendCmdReply(
   channel: Channel,
   message: IncomingMessage,
   content: string
 ): Promise<unknown> {
-  return channel.sendReply(
-    message.chatId,
-    content,
-    message.threadId
-      ? { replyToMessageId: message.messageId, replyInThread: true }
-      : undefined
-  );
+  return channel.sendReply(message.chatId, content, commandReplyTarget(message));
 }
 
 export async function handleCommand(
@@ -62,6 +66,13 @@ export async function handleCommand(
 
   if (text === "/status") {
     return handleStatus(channel, message, sessionManager);
+  }
+
+  if (/^\/screen(?:\s|$)/.test(text)) {
+    if (message.channel !== "lark" || channel.name !== "lark" || message.fromOwner !== true) {
+      return { handled: false };
+    }
+    return handleScreen(channel, message, sessionManager, text);
   }
 
   if (text === "/new" || text.startsWith("/new ")) {
@@ -225,6 +236,51 @@ async function handleStatus(
   }
 
   await sendCmdReply(channel, message, reply);
+  return { handled: true };
+}
+
+async function handleScreen(
+  channel: Channel,
+  message: IncomingMessage,
+  sessionManager: SessionManager,
+  text: string
+): Promise<CommandResult> {
+  const session = sessionManager.getSession(message.channel, message.chatId, message.threadId);
+  let reply: string | undefined;
+  let dir: string | undefined;
+  try {
+    if (text !== "/screen") {
+      reply = "Usage: `/screen` (shows only this session's pane)";
+    } else if (!channel.sendImage) {
+      reply = "⚠️ This channel cannot send screenshots";
+    } else {
+      const screen = session && await captureScreen(session.key);
+      if (!screen) {
+        reply = "ℹ️ No running pane in this session";
+      } else {
+        const png = await renderScreen(screen);
+        dir = await mkdtemp(path.join(os.tmpdir(), "cork-screen-"));
+        const file = path.join(dir, "screen.png");
+        await writeFile(file, png, { mode: 0o600 });
+        await channel.sendImage(message.chatId, file, commandReplyTarget(message));
+      }
+    }
+  } catch {
+    // A capture error can carry stdout; never log the exception or the image.
+    logger.warn("screen capture or delivery failed");
+    reply = "⚠️ Could not capture or send the terminal screenshot";
+  } finally {
+    if (dir) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {
+        logger.warn("could not remove temporary screenshot");
+      });
+    }
+  }
+  if (reply) {
+    await sendCmdReply(channel, message, reply).catch(() => {
+      logger.warn("could not send screen command reply");
+    });
+  }
   return { handled: true };
 }
 

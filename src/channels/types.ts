@@ -158,6 +158,12 @@ export interface Channel {
     content: string,
     opts?: SendReplyOptions
   ): Promise<ReplyResult>;
+  /** Send a standalone image, failing rather than posting its local path. */
+  sendImage?(
+    chatId: string,
+    filePath: string,
+    opts?: Pick<SendReplyOptions, "replyToMessageId" | "replyInThread">
+  ): Promise<ReplyResult>;
   addReaction(
     chatId: string,
     messageId: string,
