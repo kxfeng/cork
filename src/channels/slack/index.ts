@@ -17,8 +17,12 @@ const MESSAGE_SUBTYPES = new Set(["bot_message", "file_share", "me_message", "th
 const SEEN_MESSAGES_LIMIT = 2048;
 const MEMBERSHIP_TTL_MS = 60_000;
 const WILDCARD_MEMBER_LIMIT = 100;
+const NAME_TTL_MS = 60 * 60_000;
+const MISSING_NAME_TTL_MS = 60_000;
+const NAME_CACHE_LIMIT = 2048;
 
 type ChatType = IncomingMessage["chatType"];
+type CachedName = { until: number; result: Promise<string | undefined> };
 type Membership = { hasOwner: boolean; size: number };
 type SocketEnvelope = {
   ack: () => Promise<void>;
@@ -35,7 +39,7 @@ export class SlackChannel implements Channel {
   private teamId?: string;
   private readonly selfIds = new Set<string>();
   private readonly seen = new Set<string>();
-  private readonly userNames = new Map<string, Promise<string | undefined>>();
+  private readonly names = new Map<string, CachedName>();
   private readonly memberships = new Map<string, { until: number; result: Promise<Membership> }>();
   private readonly botRoots = new Map<string, Promise<boolean>>();
 
@@ -131,12 +135,14 @@ export class SlackChannel implements Channel {
         (dispatcher.getMentionRequired?.(this.name, chatId) ?? true) &&
         !(threadId && await this.threadStartedByBot(chatId, threadId))) return;
 
-    const [senderName, attachments] = await Promise.all([
+    const [senderName, attachments, groupName] = await Promise.all([
       this.userName(senderId),
       describeSlackFiles(event.files ?? [], this.config.botToken, this.client),
+      chatType === "group" ? this.fetchChatName(chatId) : undefined,
     ]);
     const messageText = [decodeSlackText(raw).trim(), ...attachments].filter(Boolean).join("\n");
     if (!messageText) return;
+    const chatName = chatType === "p2p" ? senderName : groupName;
     const command = slackCommandText(raw, this.selfIds);
     const message: IncomingMessage = {
       channel: this.name,
@@ -145,6 +151,9 @@ export class SlackChannel implements Channel {
       messageId,
       senderId,
       senderName,
+      // Carry a resolved name even for an existing session, but never
+      // replace a known name with the fallback conversation ID.
+      ...(chatName && chatName !== chatId ? { chatName } : {}),
       text: messageText,
       fromOwner,
       mentionsYou: chatType === "group" ? mentioned : undefined,
@@ -156,9 +165,6 @@ export class SlackChannel implements Channel {
       ...(command !== undefined ? { commandText: decodeSlackText(command) } : {}),
       ...(threadId ? { threadId, threadRootId: slackMessageId(chatId, threadId) } : {}),
     };
-    if (!dispatcher.sessionExists?.(this.name, chatId, threadId)) {
-      message.chatName = await this.fetchChatName(chatId, senderId);
-    }
     await this.dispatchWithReaction(dispatcher, message);
   }
 
@@ -220,15 +226,27 @@ export class SlackChannel implements Channel {
     if (this.botRoots.size > SEEN_MESSAGES_LIMIT) this.botRoots.delete(this.botRoots.keys().next().value!);
   }
 
-  private userName(id: string): Promise<string | undefined> {
-    if (!isSlackUserId(id)) return Promise.resolve(undefined);
-    let name = this.userNames.get(id);
-    if (!name) {
-      name = this.client.users.info({ user: id })
-        .then(({ user }) => user?.profile?.display_name || user?.real_name || user?.name, () => undefined);
-      this.userNames.set(id, name);
-    }
-    return name;
+  private cachedName(id: string, lookup: () => Promise<string | undefined>): Promise<string | undefined> {
+    const now = Date.now();
+    const cached = this.names.get(id);
+    if (cached && cached.until > now) return cached.result;
+
+    const entry = { until: now + NAME_TTL_MS, result: lookup().catch(() => undefined) };
+    // A temporary lookup failure or missing scope must not stick indefinitely.
+    void entry.result.then((name) => {
+      if (!name) entry.until = Date.now() + MISSING_NAME_TTL_MS;
+    });
+    this.names.set(id, entry);
+    if (this.names.size > NAME_CACHE_LIMIT) this.names.delete(this.names.keys().next().value!);
+    return entry.result;
+  }
+
+  private async userName(id: string): Promise<string | undefined> {
+    if (!isSlackUserId(id)) return undefined;
+    return this.cachedName(id, async () => {
+      const { user } = await this.client.users.info({ user: id });
+      return user?.profile?.display_name?.trim() || user?.real_name?.trim() || user?.name?.trim() || undefined;
+    });
   }
 
   private async dispatchWithReaction(dispatcher: Dispatcher, message: IncomingMessage): Promise<void> {
@@ -378,10 +396,17 @@ export class SlackChannel implements Channel {
   }
 
   async fetchChatName(chatId: string, senderId?: string): Promise<string> {
-    const { channel } = await this.client.conversations.info({ channel: chatId }).catch(() => ({ channel: undefined }));
-    if (channel?.name) return channel.name;
-    const id = channel && "user" in channel && typeof channel.user === "string" ? channel.user : senderId;
-    return id && chatId.startsWith("D") ? (await this.userName(id)) ?? chatId : chatId;
+    const dm = chatId.startsWith("D");
+    if (dm && senderId) return (await this.userName(senderId)) ?? chatId;
+
+    const name = await this.cachedName(chatId, async () => {
+      const { channel } = await this.client.conversations.info({ channel: chatId });
+      if (dm && channel && "user" in channel && typeof channel.user === "string") {
+        return this.userName(channel.user);
+      }
+      return channel?.name?.trim() || undefined;
+    });
+    return name ?? chatId;
   }
 
   async chatType(chatId: string): Promise<ChatType | undefined> {

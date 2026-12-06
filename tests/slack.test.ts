@@ -68,7 +68,9 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function openChannel(options: { mentionRequired?: boolean; allows?: string[]; ackReaction?: string } = {}) {
+async function openChannel(options: {
+  mentionRequired?: boolean; allows?: string[]; ackReaction?: string; sessionExists?: boolean;
+} = {}) {
   const channel = new SlackChannel({
     botToken: "xoxb-test",
     appToken: "xapp-test",
@@ -79,6 +81,7 @@ async function openChannel(options: { mentionRequired?: boolean; allows?: string
     handleMessage: vi.fn<Dispatcher["handleMessage"]>().mockResolvedValue({ syncReplied: true }),
     getMentionRequired: vi.fn(() => options.mentionRequired ?? true),
     getAllows: vi.fn(() => options.allows ?? []),
+    sessionExists: vi.fn(() => options.sessionExists ?? false),
     trackPendingReaction: vi.fn(),
     destroyChatSessions: vi.fn(),
   } satisfies Dispatcher;
@@ -129,6 +132,58 @@ describe("Slack Socket Mode channel", () => {
       chatId: chat, chatType: "group", chatName: "devs", text: "a & b", mentionsYou: false,
     }));
     expect(ack.mock.invocationCallOrder[0]).toBeLessThan(dispatcher.handleMessage.mock.invocationCallOrder[0]);
+  });
+
+  it("backfills a DM from its sender after a failed lookup can be retried", async () => {
+    const { dispatcher, receive } = await openChannel({ sessionExists: true });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    mocks.user.mockRejectedValueOnce(new Error("missing_scope")).mockResolvedValueOnce({
+      user: { profile: { display_name: "  Display name  " }, real_name: "Real name" },
+    });
+    try {
+      await receive({ channel: dm, channel_type: "im", ts, text: "first" });
+      await receive({ channel: dm, channel_type: "im", ts: root, text: "still cached" });
+      expect(mocks.user).toHaveBeenCalledOnce();
+      expect(dispatcher.handleMessage.mock.calls[0][1]).not.toHaveProperty("chatName");
+      expect(dispatcher.handleMessage.mock.calls[1][1]).not.toHaveProperty("chatName");
+
+      clock.mockReturnValue(now + 60_001);
+      await receive({ channel: dm, channel_type: "im", ts: posted, text: "try again" });
+      expect(dispatcher.handleMessage.mock.calls[2][1]).toMatchObject({ chatName: "Display name" });
+      expect(mocks.conversation).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("updates an existing channel's title when its cached name expires", async () => {
+    const { dispatcher, receive } = await openChannel({ mentionRequired: false, sessionExists: true });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await receive({ ts, text: "first" });
+      mocks.conversation.mockResolvedValue({ channel: { name: "renamed" } });
+      await receive({ ts: root, text: "still cached" });
+      expect(mocks.conversation).toHaveBeenCalledOnce();
+      expect(dispatcher.handleMessage.mock.calls[0][1]).toMatchObject({ chatName: "devs" });
+      expect(dispatcher.handleMessage.mock.calls[1][1]).toMatchObject({ chatName: "devs" });
+
+      clock.mockReturnValue(now + 60 * 60_000 + 1);
+      await receive({ ts: posted, text: "refresh" });
+      expect(mocks.conversation).toHaveBeenCalledTimes(2);
+      expect(dispatcher.handleMessage.mock.calls[2][1]).toMatchObject({ chatName: "renamed" });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("can name a DM by chat ID alone when no incoming sender was given", async () => {
+    const { channel } = await openChannel();
+    mocks.conversation.mockResolvedValue({ channel: { is_im: true, user: owner } });
+    expect(await channel.fetchChatName(dm)).toBe("Owner");
+    expect(mocks.conversation).toHaveBeenCalledExactlyOnceWith({ channel: dm });
+    expect(mocks.user).toHaveBeenCalledExactlyOnceWith({ user: owner });
   });
 
   it("strips leading self mentions for commands while preserving mentions in model text", async () => {
