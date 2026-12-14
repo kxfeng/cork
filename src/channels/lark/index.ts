@@ -1,5 +1,4 @@
 import * as lark from "@larksuiteoapi/node-sdk";
-import { Resolver } from "node:dns/promises";
 import { getLogger } from "../../logger.js";
 import { loadRawConfig, saveConfig } from "../../config/loader.js";
 import type {
@@ -9,6 +8,7 @@ import type {
   SendReplyOptions,
 } from "../types.js";
 import type { LarkChannelConfig } from "../../config/schema.js";
+import { ConnectionWatchdog } from "../watchdog.js";
 import {
   detectOwner,
   createLarkClient,
@@ -45,11 +45,6 @@ import { createEventDispatcher, clearStaleBuffers } from "./events.js";
 
 const logger = getLogger("lark-channel");
 
-// Watchdog tuning
-const WATCHDOG_INTERVAL_MS = 30_000;
-const SLEEP_SKEW_THRESHOLD_MS = 60_000;
-const RESTART_THROTTLE_MS = 60_000;
-const DNS_PROBE_TIMEOUT_MS = 3_000;
 // How often the owner may be told this app cannot list chat members.
 const SCOPE_NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -66,13 +61,8 @@ export class LarkChannel implements Channel {
 
   // Watchdog state
   private eventDispatcher: lark.EventDispatcher | null = null;
-  private watchdogTimer?: NodeJS.Timeout;
-  private watchdogRunning = false;
-  private lastTick = Date.now();
+  private watchdog?: ConnectionWatchdog;
   private lastEventAt = Date.now();
-  private lastRestartAt = 0;
-  private netState: "ok" | "down" = "ok";
-  private resolver = new Resolver();
 
   constructor(config: LarkChannelConfig) {
     this.config = config;
@@ -223,57 +213,20 @@ export class LarkChannel implements Channel {
   }
 
   private startWatchdog(): void {
-    this.watchdogRunning = true;
-    this.lastTick = Date.now();
     this.lastEventAt = Date.now();
-    this.scheduleNextTick();
+    this.watchdog = new ConnectionWatchdog({
+      probeHost: this.config.domain === "lark" ? "open.larksuite.com" : "open.feishu.cn",
+      isOpen: () => this.wsState() === "open",
+      reconnect: () => this.reconnectWs(),
+      logger,
+      label: "lark ws",
+    });
+    this.watchdog.start();
   }
 
   private stopWatchdog(): void {
-    this.watchdogRunning = false;
-    if (this.watchdogTimer) {
-      clearTimeout(this.watchdogTimer);
-      this.watchdogTimer = undefined;
-    }
-  }
-
-  private scheduleNextTick(): void {
-    if (!this.watchdogRunning) return;
-    this.watchdogTimer = setTimeout(async () => {
-      try {
-        await this.tickWatchdog();
-      } catch (err) {
-        logger.warn("watchdog tick error", { err });
-      }
-      this.scheduleNextTick();
-    }, WATCHDOG_INTERVAL_MS);
-  }
-
-  private async tickWatchdog(): Promise<void> {
-    const now = Date.now();
-    const skew = now - this.lastTick;
-    this.lastTick = now;
-
-    // 1. Wall-clock skew → likely just woke from sleep
-    if (skew > SLEEP_SKEW_THRESHOLD_MS) {
-      await this.restartWs("skew", { skewMs: skew });
-      return;
-    }
-
-    // 2. SDK gave up on its internal reconnect loop
-    if (this.wsState() !== "open") {
-      await this.restartWs("not-open");
-      return;
-    }
-
-    // 3. Network state edge: down → ok (zombie socket likely)
-    const dnsOk = await this.probeDns();
-    if (this.netState === "down" && dnsOk) {
-      this.netState = "ok";
-      await this.restartWs("net-recovered");
-      return;
-    }
-    this.netState = dnsOk ? "ok" : "down";
+    this.watchdog?.stop();
+    this.watchdog = undefined;
   }
 
   private wsState(): "open" | "closed" | "missing" {
@@ -284,45 +237,15 @@ export class LarkChannel implements Channel {
     return ws.readyState === 1 ? "open" : "closed";
   }
 
-  private async probeDns(): Promise<boolean> {
-    const host = this.config.domain === "lark" ? "open.larksuite.com" : "open.feishu.cn";
-    try {
-      await Promise.race([
-        this.resolver.resolve4(host),
-        new Promise<never>((_, rej) =>
-          setTimeout(() => rej(new Error("dns timeout")), DNS_PROBE_TIMEOUT_MS),
-        ),
-      ]);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private async restartWs(
-    reason: string,
-    extra: Record<string, unknown> = {},
-  ): Promise<void> {
-    const now = Date.now();
-    if (now - this.lastRestartAt < RESTART_THROTTLE_MS) {
-      logger.warn("ws restart suppressed by throttle", { reason, ...extra });
-      return;
-    }
-    this.lastRestartAt = now;
-    logger.warn("restarting lark ws", { reason, ...extra });
+  private async reconnectWs(): Promise<void> {
     try {
       this.wsClient?.close({ force: true });
     } catch (err) {
       logger.debug("error while closing previous wsClient", { err });
     }
     this.wsClient = null;
-    try {
-      await this.connectWs();
-      this.lastEventAt = Date.now();
-      logger.info("lark ws restarted", { reason });
-    } catch (err) {
-      logger.error("lark ws restart failed", { reason, err });
-    }
+    await this.connectWs();
+    this.lastEventAt = Date.now();
   }
 
   /**

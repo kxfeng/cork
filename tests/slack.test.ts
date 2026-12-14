@@ -107,6 +107,24 @@ async function openChannel(options: {
 }
 
 describe("Slack Socket Mode channel", () => {
+  it("replaces a socket the SDK left closed, and drops the old one if it connects late", async () => {
+    mocks.socketDisconnect.mockResolvedValue(undefined);
+    const { channel } = await openChannel();
+    expect(mocks.socketStart).toHaveBeenCalledOnce();
+    const oldConnected = mocks.on.mock.calls.find(([event]) => event === "connected")![1];
+
+    await (channel as unknown as { watchdog: { tick(): Promise<void> } }).watchdog.tick();
+
+    expect(mocks.off).toHaveBeenCalledWith("slack_event", expect.any(Function));
+    expect(mocks.socketStart).toHaveBeenCalledTimes(2);
+    expect(mocks.socketDisconnect).toHaveBeenCalledOnce();
+    expect(mocks.on.mock.calls.filter(([event]) => event === "slack_event")).toHaveLength(2);
+
+    oldConnected();
+    expect(mocks.socketDisconnect).toHaveBeenCalledTimes(2);
+    await channel.stop();
+  });
+
   it("acknowledges events, dispatches DMs, ignores self and duplicates, and disconnects", async () => {
     const { channel, dispatcher, receive } = await openChannel();
     await receive({ text: "hello in channel" });

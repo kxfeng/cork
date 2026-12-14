@@ -2,6 +2,7 @@ import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient, type ChatPostMessageArguments } from "@slack/web-api";
 import type { SlackChannelConfig } from "../../config/schema.js";
 import { getLogger } from "../../logger.js";
+import { ConnectionWatchdog } from "../watchdog.js";
 import type {
   Channel, Dispatcher, IncomingMessage, ReplyResult, SendReplyOptions,
 } from "../types.js";
@@ -20,6 +21,11 @@ const WILDCARD_MEMBER_LIMIT = 100;
 const NAME_TTL_MS = 60 * 60_000;
 const MISSING_NAME_TTL_MS = 60_000;
 const NAME_CACHE_LIMIT = 2048;
+// Socket Mode's default retries apps.connections.open 100 times with a delay
+// growing by 1.3x and no cap: after a long outage the next try can be hours
+// away, and once the tries run out a network error ends the client for good.
+// Cap the delay; the watchdog replaces a client that still gives up.
+const SOCKET_RETRY = { retries: 10, factor: 1.5, maxTimeout: 30_000 };
 
 type ChatType = IncomingMessage["chatType"];
 type CachedName = { until: number; result: Promise<string | undefined> };
@@ -33,7 +39,8 @@ type SocketEnvelope = {
 export class SlackChannel implements Channel {
   readonly name = "slack";
   private readonly client: WebClient;
-  private readonly socket: SocketModeClient;
+  private socket: SocketModeClient;
+  private watchdog?: ConnectionWatchdog;
   private dispatcher?: Dispatcher;
   private identity?: NonNullable<ReturnType<NonNullable<Channel["botIdentity"]>>>;
   private teamId?: string;
@@ -45,7 +52,40 @@ export class SlackChannel implements Channel {
 
   constructor(private readonly config: SlackChannelConfig) {
     this.client = new WebClient(config.botToken, { timeout: 15_000, retryConfig: { retries: 2 } });
-    this.socket = new SocketModeClient({ appToken: config.appToken });
+    this.socket = this.createSocket();
+  }
+
+  private createSocket(): SocketModeClient {
+    const socket = new SocketModeClient({
+      appToken: this.config.appToken,
+      clientOptions: { retryConfig: { ...SOCKET_RETRY } },
+    });
+    socket.on("slack_event", this.onEnvelope);
+    socket.on("connected", () => {
+      // A client replaced by the watchdog may still finish connecting later.
+      if (socket !== this.socket) {
+        void socket.disconnect().catch(() => {});
+        return;
+      }
+      logger.debug("Slack socket connected");
+    });
+    socket.on("reconnecting", () => {
+      if (socket === this.socket) logger.info("Slack socket reconnecting");
+    });
+    return socket;
+  }
+
+  private socketOpen(): boolean {
+    const ws = (this.socket as unknown as { websocket?: { readyState?: number } }).websocket;
+    return ws?.readyState === 1;
+  }
+
+  private async reconnectSocket(): Promise<void> {
+    const old = this.socket;
+    old.off("slack_event", this.onEnvelope);
+    this.socket = this.createSocket();
+    void old.disconnect().catch(() => {});
+    await this.socket.start();
   }
 
   async start(dispatcher: Dispatcher): Promise<void> {
@@ -63,7 +103,6 @@ export class SlackChannel implements Channel {
       ...(ownerId ? { owner: { openId: ownerId, name: "" } } : {}),
     };
     this.dispatcher = dispatcher;
-    this.socket.on("slack_event", this.onEnvelope);
     try {
       await this.socket.start();
     } catch (err) {
@@ -73,9 +112,19 @@ export class SlackChannel implements Channel {
       throw err;
     }
     logger.info("Slack Socket Mode connected", { teamId: this.teamId, userId });
+    this.watchdog = new ConnectionWatchdog({
+      probeHost: "slack.com",
+      isOpen: () => this.socketOpen(),
+      reconnect: () => this.reconnectSocket(),
+      logger,
+      label: "Slack socket",
+    });
+    this.watchdog.start();
   }
 
   async stop(): Promise<void> {
+    this.watchdog?.stop();
+    this.watchdog = undefined;
     this.dispatcher = undefined;
     this.socket.off("slack_event", this.onEnvelope);
     await this.socket.disconnect();
