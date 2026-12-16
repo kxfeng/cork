@@ -4,41 +4,17 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * ~/.cork/env is cork's way of handing a variable to every claude it starts —
+ * ~/.cork/env is cork's way of handing a variable to every agent it starts —
  * the service manager (launchd/systemd) does not read the user's shell rc
- * files, so an export there never reaches a pane.
- *
- * It has to go on the tmux SERVER, because a pane is forked by the server and
- * not by the `tmux new-session` client: the client's own environment reaches a
- * pane only through tmux's `update-environment` whitelist (DISPLAY, KRB5CCNAME,
- * SSH_*). Passing it to new-session used to work by accident — back then the
- * server had no `exit-empty off` and died whenever it was empty, so every
- * new-session was itself the call that forked the server. Adding an explicit
- * start-server moved that fork away and quietly turned the injection into a
- * no-op, which nothing caught. Hence these tests.
- *
- * It also must NOT be spliced into the pane's command line the way the locale
- * and CLAUDE_AUTOCOMPACT_PCT_OVERRIDE are: a command line is world-readable
- * through /proc/<pid>/cmdline, and this file is mode 600 precisely because it
- * holds things like proxy credentials.
+ * files, so an export there never reaches a session. It goes into the
+ * environment the agent process is started with (StartOptions.env).
  */
-
-const { execCalls } = vi.hoisted(() => ({
-  execCalls: [] as { cmd: string; opts?: { env?: NodeJS.ProcessEnv } }[],
-}));
-vi.mock("node:child_process", () => ({
-  execSync: (cmd: string, opts?: { env?: NodeJS.ProcessEnv }) => {
-    execCalls.push({ cmd: String(cmd), opts });
-    return "";
-  },
-}));
 
 let dir: string;
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "cork-env-"));
   process.env.CORK_DIR = dir;
-  execCalls.length = 0;
 });
 
 afterEach(() => {
@@ -51,39 +27,70 @@ function writeEnvFile(content: string): void {
   fs.writeFileSync(path.join(dir, "env"), content);
 }
 
-/** The environment `start-server` would be forked with. */
-async function serverEnv(): Promise<NodeJS.ProcessEnv> {
+/** The environment an agent for a chat session would be started with. */
+async function agentEnv(): Promise<Record<string, string>> {
   vi.resetModules(); // paths.ts reads CORK_DIR at import time
-  const { ensureCorkTmuxServer } = await import("../src/session/tmux.js");
-  ensureCorkTmuxServer();
-  const call = execCalls.find((c) => c.cmd.includes("start-server"));
-  expect(call).toBeDefined();
-  return call!.opts?.env ?? {};
+  const { SessionManager } = await import("../src/session/manager.js");
+  const mgr = new SessionManager({ defaultWorkspace: "/tmp", claude: {}, channels: {} } as never);
+  vi.spyOn(mgr, "panePath").mockReturnValue("/opt/bin:/usr/bin");
+  const meta = { sessionId: "s", channel: "lark", chatId: "oc_1", chatName: "G", workspace: "/tmp" } as never;
+  return mgr.startOptions("key-1", meta, false).env!;
 }
 
 describe("~/.cork/env", () => {
-  it("reaches the tmux server every pane is forked from", async () => {
+  it("reaches the agent's environment", async () => {
     writeEnvFile("HTTPS_PROXY=http://proxy.example:8080\n");
-    expect((await serverEnv()).HTTPS_PROXY).toBe("http://proxy.example:8080");
+    expect((await agentEnv()).HTTPS_PROXY).toBe("http://proxy.example:8080");
   });
 
-  it("wins over the daemon's own environment", async () => {
-    // A user who sets LANG in the file means it, so the locale fallback that
-    // shares this env must not overwrite them.
-    writeEnvFile("LANG=ja_JP.UTF-8\n");
-    expect((await serverEnv()).LANG).toBe("ja_JP.UTF-8");
+  it("wins over the daemon's own environment and the locale fallback", async () => {
+    // A user who sets LANG in the file means it.
+    writeEnvFile("LANG=ja_JP.UTF-8\nHOME=/elsewhere\n");
+    const env = await agentEnv();
+    expect(env.LANG).toBe("ja_JP.UTF-8");
+    expect(env.HOME).toBe("/elsewhere");
   });
 
   it("still sets a locale when the file does not exist", async () => {
-    const env = await serverEnv();
+    const env = await agentEnv();
     expect(env.LANG).toBeTruthy();
-    expect(env.LC_CTYPE).toBeTruthy();
+    expect(env.LC_CTYPE).toBe(env.LANG);
   });
 
-  it("is not spliced into any command line", async () => {
-    // /proc/<pid>/cmdline is world-readable; the file is not.
+  it("does not leak into the cork MCP server's environment", async () => {
+    // The MCP server gets only what it needs to reach the daemon.
     writeEnvFile("HTTPS_PROXY=http://user:secret@proxy.example:8080\n");
-    await serverEnv();
-    for (const { cmd } of execCalls) expect(cmd).not.toContain("secret");
+    vi.resetModules();
+    const { SessionManager } = await import("../src/session/manager.js");
+    const mgr = new SessionManager({ defaultWorkspace: "/tmp", claude: {}, channels: {} } as never);
+    vi.spyOn(mgr, "panePath").mockReturnValue("/usr/bin");
+    const meta = { sessionId: "s", channel: "lark", chatId: "oc_1", chatName: "G", workspace: "/tmp" } as never;
+    expect(JSON.stringify(mgr.startOptions("k", meta, false).mcp)).not.toContain("secret");
+  });
+});
+
+describe("the agent's environment", () => {
+  it("starts the agent with the PATH read for the session", async () => {
+    expect((await agentEnv()).PATH).toBe("/opt/bin:/usr/bin");
+  });
+
+  it("carries the session key", async () => {
+    expect((await agentEnv()).CORK_SESSION_KEY).toBe("key-1");
+  });
+
+  it("drops the markers of a daemon started from inside Claude Code or tmux", async () => {
+    process.env.CLAUDECODE = "1";
+    process.env.TMUX = "/tmp/tmux-1/default,1,0";
+    process.env.CLAUDE_CODE_ENTRYPOINT = "cli";
+    try {
+      const env = await agentEnv();
+      expect(env.CLAUDECODE).toBeUndefined();
+      expect(env.TMUX).toBeUndefined();
+      expect(env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+    } finally {
+      delete process.env.CLAUDECODE;
+      delete process.env.TMUX;
+      delete process.env.CLAUDE_CODE_ENTRYPOINT;
+    }
   });
 });

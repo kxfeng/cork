@@ -1,3 +1,4 @@
+import type { AgentRequest, RequestAnswer } from "../agent/types.js";
 export interface IncomingMessage {
   /** Channel name this message came from (e.g. "lark", "telegram"). Prefixes the
    * session key so different channels never share a session, and lets the daemon
@@ -58,6 +59,11 @@ export interface IncomingMessage {
    */
   commandText?: string;
   /**
+   * The menu this command was chosen from. The command's first reply takes
+   * that message's place, where the channel can (Channel.settleMenu).
+   */
+  menu?: { messageId: string; title: string } & MenuChoice;
+  /**
    * Whether the sender may run chat commands. Only owners may: an allowed
    * sender — person or bot — is a correspondent, not an operator, and their
    * `/exit` reaches the model as text. Absent on channels with no such split,
@@ -108,6 +114,10 @@ export interface DispatchResult {
 
 export interface Dispatcher {
   handleMessage(channel: Channel, message: IncomingMessage): Promise<DispatchResult>;
+  /** A request still waiting in a session, for a channel answering it from its own controls. */
+  pendingRequest?(sessionKey: string, requestId: string): AgentRequest | null;
+  /** Answer a request; false when it is no longer waiting. */
+  answerRequest?(sessionKey: string, requestId: string, answer: RequestAnswer): boolean;
   resolveSessionKey?(channel: string, chatId: string, threadId?: string): string;
   /** Whether cork's notices for the owner may be posted in this chat. */
   ownerNoticesIn?(channel: string, chatId: string, threadId?: string): boolean;
@@ -131,6 +141,47 @@ export interface Dispatcher {
   /** Tear down every session for a chat nobody can reach any more — it was
    * disbanded, or the bot was removed from it. Returns the keys destroyed. */
   destroyChatSessions?(channel: string, chatId: string): string[];
+}
+
+/**
+ * A choice cork offers in a chat (the models `/model` can switch to, say):
+ * each option is a command, run as if the person who picked it had typed it.
+ */
+/** What was chosen on a menu: the command it ran, and a form's values. */
+export interface MenuChoice {
+  command: string;
+  values?: Record<string, unknown>;
+}
+
+export interface Menu {
+  title: string;
+  text?: string;
+  /** One button per option. */
+  options?: Array<{ label: string; hint?: string; current?: boolean; command: string }>;
+  /**
+   * Several choices made together and submitted at once: `command` with each
+   * `{name}` replaced by that field's value (left empty when none is chosen).
+   */
+  form?: {
+    fields: Array<{
+      name: string;
+      label: string;
+      options: Array<{ label: string; value: string; hint?: string }>;
+      initial?: string;
+    }>;
+    submit: string;
+    command: string;
+  };
+  /** A line under the options: how to choose by typing instead. */
+  footer?: string;
+}
+
+/** A group a channel created: its id, the name it got, and a link to open it. */
+export interface CreatedChat {
+  chatId: string;
+  chatName: string;
+  /** A Markdown link to the chat, or its name when the platform has no link. */
+  link: string;
 }
 
 export interface Channel {
@@ -186,4 +237,28 @@ export interface Channel {
   /** Whether a chat is a direct message or a group, or undefined when it
    * cannot be told. A chat id alone does not say. */
   chatType?(chatId: string): Promise<"p2p" | "group" | undefined>;
+  /**
+   * Show what an agent is asking with controls that answer it (Lark: an
+   * interactive card). Answers come back through Dispatcher.answerRequest.
+   * Absent: the request is posted as text and answered with `/pick`.
+   * Returns the message id, for settleRequest.
+   */
+  sendRequest?(chatId: string, sessionKey: string, request: AgentRequest, opts?: SendReplyOptions): Promise<string>;
+  /**
+   * Show a menu whose options run commands when clicked. Absent: the caller
+   * posts the choice as text.
+   */
+  sendMenu?(chatId: string, menu: Menu, opts?: SendReplyOptions): Promise<string>;
+  /**
+   * Turn a menu's message into a used one: what was chosen still showing, its
+   * controls disabled, and the outcome of the command under them.
+   */
+  settleMenu?(messageId: string, title: string, text: string, chosen?: MenuChoice): Promise<void>;
+  /** The same for a request's message; `answer` absent when it went unanswered. */
+  settleRequest?(messageId: string, request: AgentRequest, note: string, answer?: RequestAnswer): Promise<void>;
+  /**
+   * Create a private group for `title` with the bot and `ownerId` in it.
+   * Throws with a message fit for the chat when the platform refuses.
+   */
+  createChat?(title: string, ownerId: string): Promise<CreatedChat>;
 }

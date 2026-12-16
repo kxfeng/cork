@@ -13,36 +13,28 @@ import type { CorkConfig } from "../src/config/schema.js";
  * swapped for TestChannel; everything else is production code:
  *
  *   TestChannel.injectMessage → MessageRouter → SessionManager.startSession
- *     → real claude in tmux (-L cork) → channel-mcp → UDS
+ *     → real claude through the agent backend → cork MCP server → UDS
  *     → daemon.handleReply → TestChannel.sendReply
  *
- * This exercises the production readiness gating, dev-channel dialog handling,
- * Stop hook and reply round-trip — unlike the old hand-rolled harness that
- * reimplemented (a weaker version of) all of it and was flaky as a result.
+ * This exercises the session start, message delivery and reply round-trip.
  *
  * Isolation — keeps the user's real claude install fully functional (login,
  * onboarding, install path all live under the real HOME) while making sure the
  * test daemon can't touch the running production daemon:
- *   - CORK_DIR        → temp dir ⇒ mcp-config / claude-settings / socket /
- *                       sessions all isolated; real ~/.cork is never written.
- *   - CORK_TMUX_LABEL → cork-test-<pid> ⇒ the daemon's tmux server is a
- *                       separate one from production's `-L cork`, so this
- *                       daemon's kill-server can't reap the real sessions.
+ *   - CORK_DIR        → temp dir ⇒ claude-settings / socket / sessions all
+ *                       isolated; real ~/.cork is never written.
  *   - workspace       → the cork repo root, which the real claude already
- *                       trusts, so no first-run trust dialog blocks startup.
+ *                       trusts.
  *
- * The daemon is loaded from built dist so the spawned claude resolves the real
- * channel-mcp/server.js + hooks/stop-hook.js (paths are relative to the
- * daemon's own module dir).
+ * The daemon is loaded from built dist so the agent resolves the real
+ * channel-mcp/server.js (paths are relative to the daemon's own module dir).
  */
 
 const repoRoot = path.resolve(".");
 const tmpRoot = path.join(os.tmpdir(), `cork-e2e-${process.pid}`);
 const corkDir = path.join(tmpRoot, "cork");
 
-const TMUX_LABEL = `cork-test-${process.pid}`;
 let savedCorkDir: string | undefined;
-let savedTmuxLabel: string | undefined;
 let CorkDaemon: typeof CorkDaemonType;
 let TestChannel: typeof TestChannelType;
 
@@ -61,7 +53,7 @@ describe("Cork E2E (real claude via the production daemon)", () => {
   let daemon: CorkDaemonType;
 
   beforeAll(async () => {
-    // Build dist so the spawned claude loads the real channel-mcp + stop-hook.
+    // Build dist so the agent loads the real channel-mcp server.
     execSync("npx tsc", { cwd: repoRoot, stdio: "pipe" });
     const distChannelMcp = path.join(repoRoot, "dist/channel-mcp/server.js");
     if (!fs.existsSync(distChannelMcp)) {
@@ -69,13 +61,10 @@ describe("Cork E2E (real claude via the production daemon)", () => {
     }
 
     // Set CORK_DIR BEFORE importing dist (config/paths.js reads it at import
-    // time) to isolate everything cork writes. CORK_TMUX_LABEL gives this
-    // daemon its own tmux server, distinct from production's `-L cork`.
+    // time) to isolate everything cork writes.
     savedCorkDir = process.env.CORK_DIR;
-    savedTmuxLabel = process.env.CORK_TMUX_LABEL;
     fs.mkdirSync(corkDir, { recursive: true });
     process.env.CORK_DIR = corkDir;
-    process.env.CORK_TMUX_LABEL = TMUX_LABEL;
 
     ({ CorkDaemon } = await import(
       pathToFileURL(path.join(repoRoot, "dist/daemon/daemon.js")).href
@@ -99,8 +88,6 @@ describe("Cork E2E (real claude via the production daemon)", () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
       if (savedCorkDir === undefined) delete process.env.CORK_DIR;
       else process.env.CORK_DIR = savedCorkDir;
-      if (savedTmuxLabel === undefined) delete process.env.CORK_TMUX_LABEL;
-      else process.env.CORK_TMUX_LABEL = savedTmuxLabel;
     }
   }, 30_000);
 

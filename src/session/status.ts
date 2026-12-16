@@ -1,5 +1,5 @@
-import { readLatestUsage, formatModelContext } from "./transcript.js";
-import { TMUX_PREFIX, tmuxAttachHint } from "./tmux.js";
+import type { ContextUsage } from "../agent/types.js";
+import { formatModelName, formatTokens } from "./transcript.js";
 import { listSessions, type SessionMeta } from "./store.js";
 import { linkedInto } from "./links.js";
 
@@ -44,24 +44,37 @@ export interface SessionStatus {
   /** Only meaningful for a group chat; the renderers hide it otherwise. */
   mentionRequired: boolean;
   workspace: string;
+  /** The agent this session runs: "claude", "codex". */
+  agent: string;
   sessionId: string;
-  /** Pre-formatted, e.g. "sonnet · 42k/200k (21%)" — see formatModelContext. */
-  claudeContext: string;
-  /** The command that opens this session's pane in a real terminal. */
-  terminal: string;
+  /** Pre-formatted, e.g. "Opus 5 | 100K/1M | 10%" — see formatContext. */
+  context: string;
   /** Chats whose messages come to this session (see links.ts). */
   linked: LinkedChat[];
 }
 
+/** "Opus 5 | 100K/1M | 10%", as much of it as the agent said. */
+export function formatContext(u: ContextUsage | undefined): string {
+  if (!u || (!u.model && u.contextTokens === undefined)) return "(nothing yet)";
+  const parts = [u.model ? formatModelName(u.model) : "unknown model"];
+  if (u.contextTokens !== undefined) {
+    if (u.contextWindow) {
+      parts.push(`${formatTokens(u.contextTokens)}/${formatTokens(u.contextWindow)}`);
+      parts.push(`${Math.round((u.contextTokens / u.contextWindow) * 100)}%`);
+    } else {
+      parts.push(formatTokens(u.contextTokens));
+    }
+  }
+  return parts.join(" | ");
+}
+
 /**
- * Reads the transcript to work out context usage, so it is async — callers on
- * the chat path already await their reply, and the web path is an HTTP handler.
+ * Everything `/status` shows, with the context usage the agent reports for
+ * the conversation (AgentBackend.conversationInfo).
  */
-export async function collectStatus(
-  key: string,
-  meta: SessionMeta
-): Promise<SessionStatus> {
-  const usage = await readLatestUsage(meta.workspace, meta.sessionId);
+export function collectStatus(key: string, meta: SessionMeta, usage: ContextUsage | undefined): SessionStatus {
+  const agent = meta.agent ?? "claude";
+  const context = formatContext(usage);
   return {
     key,
     chatName: meta.chatName,
@@ -70,9 +83,9 @@ export async function collectStatus(
     isThread: !!meta.threadId,
     mentionRequired: meta.mentionRequired ?? true,
     workspace: meta.workspace,
+    agent,
     sessionId: meta.sessionId,
-    claudeContext: formatModelContext(usage),
-    terminal: tmuxAttachHint(TMUX_PREFIX + key),
+    context,
     linked: linkedChats(key),
   };
 }
@@ -85,9 +98,9 @@ export function formatStatusMarkdown(s: SessionStatus): string {
   }
   lines.push(`Workspace: \`${s.workspace}\``);
   lines.push(`Cork session: \`${s.key}\``);
-  lines.push(`Claude session: \`${s.sessionId}\``);
-  lines.push(`Claude context: \`${s.claudeContext}\``);
-  lines.push(`Terminal: \`${s.terminal}\``);
+  lines.push(`Agent: \`${s.agent}\``);
+  lines.push(`Agent session: \`${s.sessionId}\``);
+  lines.push(`Context: \`${s.context}\``);
   if (s.linked.length === 1) {
     lines.push(`Linked chat: ${s.linked[0].chatName}`);
   } else if (s.linked.length > 1) {

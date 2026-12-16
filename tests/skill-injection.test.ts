@@ -6,14 +6,15 @@ import path from "node:path";
 /**
  * Skill injection has two halves that must agree, and nothing at runtime
  * complains when they stop agreeing: writeSkills puts SKILL.md somewhere, and
- * buildClaudeArgs tells claude where to look via --add-dir. If either side
- * drifts, sessions still start, messages still get answered — the model just
- * silently never learns the new-chat flow.
+ * startOptions tells the agent where to look via `addDirs` (Claude's
+ * additionalDirectories). If either side drifts, sessions still start,
+ * messages still get answered — the model just silently never learns the
+ * new-chat flow.
  *
- * What these tests can prove: cork passes --add-dir, and the file it writes
- * lands at the layout claude scans under it. What they cannot prove: that
- * claude honours --add-dir at all. That is an external contract of the claude
- * binary, verified by hand with a probe skill, not here.
+ * What these tests can prove: cork passes the agent dir in addDirs, and the
+ * file it writes lands at the layout claude scans under it. What they cannot
+ * prove: that claude honours it at all. That is an external contract of the
+ * claude binary, verified by hand with a probe skill, not here.
  */
 const WS = "/tmp/cork-skill-injection-ws";
 
@@ -32,10 +33,13 @@ async function load() {
     claude: { permissionMode: "default", extraArgs: [] },
     channels: {},
   } as never) as any;
-  return { mgr, paths, ...skill, sessionDir: store.sessionDir };
+  // Never read PATH from a login shell.
+  vi.spyOn(mgr, "panePath").mockReturnValue(process.env.PATH ?? "");
+  const addDirs = (resume = false, key = "sess-key"): string[] => mgr.startOptions(key, META, resume).addDirs ?? [];
+  return { mgr, paths, addDirs, ...skill, sessionDir: store.sessionDir };
 }
 
-const META = { sessionId: "sess-1", workspace: WS } as never;
+const META = { sessionId: "sess-1", channel: "lark", chatId: "oc_1", workspace: WS } as never;
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "cork-skill-inject-"));
@@ -43,31 +47,26 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   delete process.env.CORK_DIR;
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("--add-dir skill injection", () => {
-  it("passes --add-dir with the agent dir as its value", async () => {
-    const { mgr, paths } = await load();
-    const args: string[] = mgr.buildClaudeArgs(META, false);
-
-    const i = args.indexOf("--add-dir");
-    expect(i).toBeGreaterThanOrEqual(0);
-    expect(args[i + 1]).toBe(paths.agentDir);
+describe("addDirs skill injection", () => {
+  it("passes the agent dir in addDirs", async () => {
+    const { addDirs, paths } = await load();
+    expect(addDirs()).toContain(paths.agentDir);
   });
 
   it("also passes it when resuming an existing claude session", async () => {
-    // A resumed session gets a different argv branch (-r vs --session-id). The
-    // skill has to load either way, or every pre-existing group loses new-chat.
-    const { mgr, paths } = await load();
-    const args: string[] = mgr.buildClaudeArgs(META, true);
-
-    expect(args.slice(0, 2)).toEqual(["-r", "sess-1"]);
-    expect(args[args.indexOf("--add-dir") + 1]).toBe(paths.agentDir);
+    // A resumed session takes a different branch (resume vs newId). The skill
+    // has to load either way, or every pre-existing group loses new-chat.
+    const { mgr, addDirs, paths } = await load();
+    expect(mgr.startOptions("sess-key", META, true).resume).toBe("sess-1");
+    expect(addDirs(true)).toContain(paths.agentDir);
   });
 
-  it("writes the skill at the layout claude scans under --add-dir", async () => {
+  it("writes the skill at the layout claude scans under an added dir", async () => {
     // claude looks for <added-dir>/.claude/skills/<name>/SKILL.md. This pins
     // the relative path so shortening it (a tempting ~/.cork/skills/cork
     // simplification) fails loudly instead of silently hiding the skill.
@@ -78,11 +77,10 @@ describe("--add-dir skill injection", () => {
   });
 
   it("writeSkills leaves a readable SKILL.md inside the dir that gets passed", async () => {
-    const { mgr, writeSkills, SKILL_NAMES } = await load();
+    const { addDirs, paths, writeSkills, SKILL_NAMES } = await load();
     writeSkills();
 
-    const args: string[] = mgr.buildClaudeArgs(META, false);
-    const added = args[args.indexOf("--add-dir") + 1];
+    const added = addDirs().find((d) => d === paths.agentDir)!;
     for (const name of SKILL_NAMES) {
       const file = path.join(added, ".claude", "skills", name, "SKILL.md");
       expect(fs.existsSync(file)).toBe(true);
@@ -93,24 +91,14 @@ describe("--add-dir skill injection", () => {
   it("adds the session's own dir, so the model can reach its autopilot files", async () => {
     // GOAL.md / PROJECT.md / AUTOPILOT.json live under ~/.cork/sessions/<id>,
     // which is outside the workspace and outside agentDir.
-    const { mgr, sessionDir } = await load();
-    const args: string[] = mgr.buildClaudeArgs(META, false, "sess-key");
-    const added = args
-      .map((a, i) => (a === "--add-dir" ? args[i + 1] : null))
-      .filter(Boolean);
-    expect(added).toContain(sessionDir("sess-key"));
-  });
-
-  it("omits it when no session id is given, rather than adding a bogus path", async () => {
-    const { mgr, sessionDir } = await load();
-    const args: string[] = mgr.buildClaudeArgs(META, false);
-    expect(args).not.toContain(sessionDir(""));
+    const { addDirs, sessionDir } = await load();
+    expect(addDirs(false, "sess-key")).toContain(sessionDir("sess-key"));
   });
 
   it("creates the dir even when the template is unreadable", async () => {
-    // --add-dir pointing at a nonexistent path is fatal to the launch, so a
-    // failed template must cost the skill, not every session.
-    const { mgr, paths, writeSkills } = await load();
+    // An added dir pointing at a nonexistent path can be fatal to the launch,
+    // so a failed template must cost the skill, not every session.
+    const { addDirs, paths, writeSkills } = await load();
     const readFileSync = vi
       .spyOn(fs, "readFileSync")
       .mockImplementation(() => {
@@ -123,6 +111,6 @@ describe("--add-dir skill injection", () => {
     }
 
     expect(fs.existsSync(paths.agentDir)).toBe(true);
-    expect(mgr.buildClaudeArgs(META, false)).toContain("--add-dir");
+    expect(addDirs()).toContain(paths.agentDir);
   });
 });

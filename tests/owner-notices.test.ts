@@ -8,14 +8,15 @@ let dir: string;
 
 async function makeManager() {
   vi.resetModules(); // paths.ts reads CORK_DIR at import time
-  const { SessionManager } = await import("../src/session/manager.js");
-  const mgr = new SessionManager({
+  const { fakeManager } = await import("./helpers/fake-agent.js");
+  const { mgr: m, backend } = fakeManager({
     defaultWorkspace: WS,
     claude: { permissionMode: "default", extraArgs: [] },
-    channels: {},
-  } as never) as any;
-  vi.spyOn(mgr, "spawnPane").mockImplementation(() => {});
-  return { mgr };
+  } as never);
+  const mgr = m as any;
+  // Never read PATH from a login shell.
+  vi.spyOn(mgr, "panePath").mockReturnValue(process.env.PATH ?? "");
+  return { mgr, backend };
 }
 
 function savedMeta(key: string): Record<string, unknown> {
@@ -35,8 +36,8 @@ afterEach(() => {
 });
 
 describe("ownerNotices in session.json", () => {
-  // A chat shared with other bots is not the place for claude's prompts, so
-  // `ownerNotices: false` leaves the watcher with nothing to watch dialogs by.
+  // A chat shared with other bots is not the place for the agent's requests,
+  // so `ownerNotices: false` keeps them (and every other owner notice) out.
   async function startedWith(extra: Record<string, unknown>) {
     const { mgr } = await makeManager();
     mgr.prepareSession({ channel: "lark", chatId: "oc_d" });
@@ -46,44 +47,45 @@ describe("ownerNotices in session.json", () => {
     fs.writeFileSync(file, JSON.stringify({ ...savedMeta(key), ...extra }));
     const { mgr: fresh } = await makeManager();
     fresh.startSessionByKey(key, { byUser: true });
-    const w = fresh.sessions.get(key)?.transcriptWatcher;
-    w?.stop?.();
-    const t = fresh.sessions.get(key)?.startingTimer;
-    if (t) clearTimeout(t);
-    return w;
+    const session = fresh.sessions.get(key);
+    return { wanted: () => fresh.announcesToOwner(session.meta) as boolean };
   }
 
-  // Only a chat that asked for them sees claude's dialogs: one the bot was
+  // Only a chat that asked for them sees the agent's requests: one the bot was
   // merely added to may be a large public group.
-  it("does not want dialogs when the record says nothing", async () => {
+  it("does not want requests when the record says nothing", async () => {
     const w = await startedWith({ ownerNotices: undefined });
-    expect(w.dialogHooks.wanted()).toBe(false);
+    expect(w.wanted()).toBe(false);
   });
 
-  it("wants dialogs when set to true", async () => {
-    expect((await startedWith({ ownerNotices: true })).dialogHooks.wanted()).toBe(true);
+  it("wants requests when set to true", async () => {
+    expect((await startedWith({ ownerNotices: true })).wanted()).toBe(true);
   });
 
-  it("does not want dialogs when set to false", async () => {
+  it("does not want requests when set to false", async () => {
     const w = await startedWith({ ownerNotices: false });
-    expect(w.dialogHooks.wanted()).toBe(false);
+    expect(w.wanted()).toBe(false);
   });
 
-  // `cork session create --ownerNotices` on a pane already running: the
-  // watcher built at its start sees the change on its next poll.
-  it("follows a change made while the pane runs", async () => {
-    const { mgr } = await makeManager();
+  // `cork session create --ownerNotices` on an agent already running: the
+  // setting is read live, so the next request sees the change.
+  it("follows a change made while the agent runs", async () => {
+    const { mgr, backend } = await makeManager();
+    const { settle } = await import("./helpers/fake-agent.js");
     mgr.prepareSession({ channel: "lark", chatId: "oc_live" });
     const key = mgr.sessionKeyFor("lark", "oc_live");
-    const w = mgr.sessions.get(key).transcriptWatcher;
-    clearTimeout(mgr.sessions.get(key).startingTimer);
-    w.stop();
-    expect(w.dialogHooks.wanted()).toBe(false);
+    await settle();
+    const session = mgr.sessions.get(key);
+    const agent = backend.sessionFor(key);
+    expect(session.state).toBe("connected");
+    expect(mgr.announcesToOwner(session.meta)).toBe(false);
     mgr.prepareSession({ channel: "lark", chatId: "oc_live", ownerNotices: true });
-    expect(mgr.sessions.get(key).transcriptWatcher).toBe(w); // same pane, same watcher
-    expect(w.dialogHooks.wanted()).toBe(true);
+    expect(mgr.sessions.get(key)).toBe(session);
+    expect(session.agent).toBe(agent); // same agent, not restarted
+    expect(backend.starts).toHaveLength(1);
+    expect(mgr.announcesToOwner(session.meta)).toBe(true);
     mgr.prepareSession({ channel: "lark", chatId: "oc_live", ownerNotices: false });
-    expect(w.dialogHooks.wanted()).toBe(false);
+    expect(mgr.announcesToOwner(session.meta)).toBe(false);
   });
 
   it("writes false into a chat's record made from a message", async () => {
@@ -108,15 +110,6 @@ describe("ownerNotices in session.json", () => {
     const { mgr } = await makeManager();
     expect(mgr.announcesToOwner({ channel: "lark", chatId: "oc_l", ownerNotices: true, linkTo: "x" })).toBe(false);
   });
-
-  it("carries the setting across /new", async () => {
-    const { mgr } = await makeManager();
-    mgr.prepareSession({ channel: "lark", chatId: "oc_n2", ownerNotices: true });
-    const key = mgr.sessionKeyFor("lark", "oc_n2");
-    mgr.stopSessionByKey(key);
-    const meta = mgr.createNewSession("lark", "oc_n2");
-    expect(meta.ownerNotices).toBe(true);
-  });
 });
 
 function savedMetaOrMem(mgr: any, key: string): Record<string, unknown> {
@@ -129,9 +122,6 @@ describe("cork session create, as the daemon takes it", () => {
     mgr.prepareSession({ channel: "lark", chatId: "oc_p", ownerNotices: false, chatName: "Review" });
     const key = mgr.sessionKeyFor("lark", "oc_p");
     expect(savedMeta(key)).toMatchObject({ ownerNotices: false, chatName: "Review", mentionRequired: true });
-    mgr.sessions.get(key)?.transcriptWatcher?.stop?.();
-    const t = mgr.sessions.get(key)?.startingTimer;
-    if (t) clearTimeout(t);
   });
 
   it("uses a given name instead of looking the chat up", async () => {

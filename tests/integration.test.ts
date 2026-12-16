@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 
 // Redirect every cork path into an isolated temp dir before any source
-// module loads. daemon.start() writes mcp-config.json / claude-settings.json
-// via writeMcpConfig/writeClaudeSettings — without this the suite would
+// module loads. daemon.start() writes claude-settings.json via
+// writeClaudeSettings, and stop() writes the wake record — without this the suite would
 // overwrite the real ~/.cork. vi.hoisted lets the mock factory use the path.
 const corkHome = vi.hoisted(
   () =>
@@ -22,6 +22,7 @@ vi.mock("../src/config/paths.js", () => ({
     commandsDir: `${corkHome}/commands`,
     agentDir: `${corkHome}/agent`,
     socketPath: `${corkHome}/cork.sock`,
+    wakeFile: `${corkHome}/wake-on-start.json`,
     logsDir: `${corkHome}/logs`,
     logFile: `${corkHome}/logs/cork.log`,
     stdoutLog: `${corkHome}/logs/stdout.log`,
@@ -62,95 +63,34 @@ describe("Cork Integration Tests (commands)", () => {
     tempDir = makeTempDir();
     sockPath = path.join(tempDir, "test.sock");
     channel = new TestChannel();
-    // Give this daemon its own tmux server, distinct from production's
-    // `-L cork`, so daemon.stop()'s kill-server can't reap the real sessions.
-    process.env.CORK_TMUX_LABEL = `cork-test-${process.pid}`;
   });
 
   afterEach(async () => {
     if (daemon) {
       await daemon.stop();
     }
-    delete process.env.CORK_TMUX_LABEL;
     // Wipe the per-test workspace and the isolated cork home. The real
     // ~/.cork is mocked away, so nothing here can reach it.
     fs.rmSync(tempDir, { recursive: true, force: true });
     fs.rmSync(corkHome, { recursive: true, force: true });
   });
 
-  it("/new command creates fresh session", async () => {
+  it("/new asks for a title, and says so where the channel cannot create a group", async () => {
     const config = makeConfig(tempDir);
     daemon = new CorkDaemon(config, [channel], sockPath);
     await daemon.start();
 
-    await channel.injectMessage({
-      text: "/new",
-      chatId: "test-chat-new",
-    });
+    await channel.injectMessage({ text: "/new", chatId: "test-chat-new" });
+    expect(channel.getFinalReplies().at(-1)!.content).toContain("/new [claude|codex] <title>");
 
-    const replies = channel.getFinalReplies();
-    expect(replies.length).toBeGreaterThanOrEqual(1);
-    const reply = replies[replies.length - 1];
-    expect(reply.content).toContain("New session created");
-    expect(reply.content).toContain("Session:");
-  }, 30000);
-
-  it("/workspace shows current workspace", async () => {
-    const config = makeConfig(tempDir);
-    daemon = new CorkDaemon(config, [channel], sockPath);
-    await daemon.start();
-
-    // First create a session
-    await channel.injectMessage({
-      text: "/new",
-      chatId: "test-chat-ws",
-    });
-    channel.clearReplies();
-
-    await channel.injectMessage({
-      text: "/workspace",
-      chatId: "test-chat-ws",
-    });
-
-    const replies = channel.getFinalReplies();
-    expect(replies.length).toBeGreaterThanOrEqual(1);
-    const reply = replies[replies.length - 1];
-    expect(reply.content).toContain("Current workspace:");
-    expect(reply.content).toContain(tempDir);
-  }, 30000);
-
-  it("/new <path> creates session with custom workspace", async () => {
-    const newWs = path.join(tempDir, "subproject");
-    const config = makeConfig(tempDir);
-    daemon = new CorkDaemon(config, [channel], sockPath);
-    await daemon.start();
-
-    await channel.injectMessage({
-      text: `/new ${newWs}`,
-      chatId: "test-chat-newws",
-    });
-
-    const replies = channel.getFinalReplies();
-    expect(replies.length).toBeGreaterThanOrEqual(1);
-    const reply = replies[replies.length - 1];
-    expect(reply.content).toContain("New session created");
-    expect(reply.content).toContain(newWs);
-
-    // Verify directory was created
-    expect(fs.existsSync(newWs)).toBe(true);
+    await channel.injectMessage({ text: "/new codex fix the build", chatId: "test-chat-new" });
+    expect(channel.getFinalReplies().at(-1)!.content).toContain("not supported");
   }, 30000);
 
   it("/status shows session info", async () => {
     const config = makeConfig(tempDir);
     daemon = new CorkDaemon(config, [channel], sockPath);
     await daemon.start();
-
-    // Create a session first
-    await channel.injectMessage({
-      text: "/new",
-      chatId: "test-chat-status",
-    });
-    channel.clearReplies();
 
     await channel.injectMessage({
       text: "/status",
@@ -162,7 +102,8 @@ describe("Cork Integration Tests (commands)", () => {
     const reply = replies[replies.length - 1];
     expect(reply.content).toContain("Session Status");
     expect(reply.content).toContain("Workspace:");
-    expect(reply.content).toContain("Claude context:");
+    expect(reply.content).toContain("Agent:");
+    expect(reply.content).toContain("Context:");
   }, 30000);
 
   // Regression for the "Watchdog Modification" group bug: the first message

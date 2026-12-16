@@ -1,9 +1,14 @@
 import * as lark from "@larksuiteoapi/node-sdk";
 import { getLogger } from "../../logger.js";
 import { loadRawConfig, saveConfig } from "../../config/loader.js";
+import type { AgentRequest, RequestAnswer } from "../../agent/types.js";
+import { chosenFromAnswer, frozenCard, menuCard, requestCard, settledCard, type Chosen } from "./request-card.js";
 import type {
   Channel,
+  CreatedChat,
   Dispatcher,
+  Menu,
+  MenuChoice,
   ReplyResult,
   SendReplyOptions,
 } from "../types.js";
@@ -18,6 +23,8 @@ import {
   removeReaction as larkRemoveReaction,
   getChatName as larkGetChatName,
   getChatMode as larkGetChatMode,
+  createChat as larkCreateChat,
+  patchCard,
   chatMembership as larkChatMembership,
   fetchSubMessages as larkFetchSubMessages,
   fetchMessage as larkFetchMessage,
@@ -46,6 +53,7 @@ import { createEventDispatcher, clearStaleBuffers } from "./events.js";
 const logger = getLogger("lark-channel");
 
 // How often the owner may be told this app cannot list chat members.
+const MENUS_KEPT = 50;
 const SCOPE_NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 
 export class LarkChannel implements Channel {
@@ -55,6 +63,8 @@ export class LarkChannel implements Channel {
   private config: LarkChannelConfig;
   botOpenId = "";
   botName = "bot";
+  /** Menus sent, by message id, so a used one can be shown as it was. */
+  private menus = new Map<string, Menu>();
   /** In-flight late identity lookup, shared by concurrent callers. */
   private botIdentityRefresh: Promise<void> | null = null;
   botAppId = "";
@@ -428,6 +438,50 @@ export class LarkChannel implements Channel {
 
   async chatType(chatId: string): Promise<"p2p" | "group" | undefined> {
     return larkGetChatMode(this.client, chatId);
+  }
+
+  async sendRequest(chatId: string, sessionKey: string, request: AgentRequest, opts?: SendReplyOptions): Promise<string> {
+    const card = requestCard(request, sessionKey);
+    return sendMessage(this.client, chatId, "interactive", JSON.stringify(card), opts);
+  }
+
+  async sendMenu(chatId: string, menu: Menu, opts?: SendReplyOptions): Promise<string> {
+    const id = await sendMessage(this.client, chatId, "interactive", JSON.stringify(menuCard(menu)), opts);
+    this.menus.set(id, menu);
+    // Oldest out: a menu forgotten here still settles, as title and outcome.
+    if (this.menus.size > MENUS_KEPT) this.menus.delete(this.menus.keys().next().value!);
+    return id;
+  }
+
+  async settleMenu(messageId: string, title: string, text: string, chosen?: MenuChoice): Promise<void> {
+    const menu = this.menus.get(messageId);
+    this.menus.delete(messageId);
+    const picked: Chosen = { values: chosen?.values, button: (v) => v.cmd === chosen?.command };
+    await this.settle(messageId, menu && chosen ? frozenCard(menuCard(menu), picked, text) : undefined, settledCard(title, text));
+  }
+
+  async settleRequest(messageId: string, request: AgentRequest, note: string, answer?: RequestAnswer): Promise<void> {
+    const frozen = answer ? frozenCard(requestCard(request, ""), chosenFromAnswer(request, answer), note) : undefined;
+    await this.settle(messageId, frozen, settledCard(request.title, note));
+  }
+
+  /** Put the used card in the message's place, or the plain one if Lark refuses it. */
+  private async settle(messageId: string, frozen: Record<string, unknown> | undefined, plain: Record<string, unknown>): Promise<void> {
+    if (frozen) {
+      try {
+        return await patchCard(this.client, messageId, frozen);
+      } catch (err) {
+        logger.warn("frozen card refused, settling plain", { err: (err as Error).message });
+      }
+    }
+    await patchCard(this.client, messageId, plain);
+  }
+
+  async createChat(title: string, ownerId: string): Promise<CreatedChat> {
+    const chatName = `Cork · ${title}`.slice(0, 60);
+    const chatId = await larkCreateChat(this.client, chatName, ownerId);
+    const host = this.config.domain === "lark" ? "applink.larksuite.com" : "applink.feishu.cn";
+    return { chatId, chatName, link: `[${chatName}](https://${host}/client/chat/open?openChatId=${chatId})` };
   }
 
   async messageChatId(messageId: string): Promise<string | undefined> {

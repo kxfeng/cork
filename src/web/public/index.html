@@ -11,7 +11,6 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3.4' fill='%231d1d22'/%3E%3Cpath d='M3.6 4.8 6.7 7.6 3.6 10.4' fill='none' stroke='%236ea8fe' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.9 10.4h3.5' fill='none' stroke='%2392929e' stroke-width='2.1' stroke-linecap='round'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/assets/xterm.css" />
     <style>
       :root {
         --bg: #16161a;
@@ -94,102 +93,42 @@
         display: flex;
         justify-content: space-between;
       }
-      #term {
+      #stage {
         flex: 1;
         min-width: 0;
         min-height: 0;
-        overflow: hidden;
-        padding: 6px 0 0 8px;
-        border-left: 2px solid transparent;
-        position: relative; /* containing block for the not-running overlay */
-      }
-      /* Shown instead of the pane when a session has no process. Drawn in HTML
-         rather than written into the terminal: monospace prose sitting alone on
-         a black field reads as output that went wrong, and it would also be
-         scrolled around by whatever the pane did next. */
-      #offline {
-        position: absolute;
-        inset: 0;
-        z-index: 5;
         display: flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--bg);
+        position: relative; /* containing block for the chat log */
       }
-      #offline[hidden] { display: none; }
-      /* The whole thing is the button — a 44px glyph is a small target for the
-         only action available on this screen. */
-      #ostart {
-        border: 0;
-        background: transparent;
-        font: inherit;
-        color: var(--dim);
-        text-align: center;
-        padding: 18px 26px;
-        border-radius: 10px;
-        cursor: pointer;
-      }
-      /* Same shape and colours as the header's .ib buttons, scaled up: this is
-         the same control, just where the eye is when the pane is empty. */
-      #ostart .oi {
-        width: 38px;
-        height: 32px;
-        margin: 0 auto 14px;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        transition: color 0.12s, border-color 0.12s, background 0.12s;
-      }
-      #ostart .oi svg { width: 13px; height: 13px; fill: currentColor; margin-left: 1px; }
-      /* The glyph is the target; the line under it is a caption, so only the
-         glyph reacts — matching .ib:hover exactly. */
-      #ostart:hover .oi { color: var(--fg); border-color: #3d3d47; background: #26262d; }
-      #ostart .ot { font-size: 13px; }
-      #ostart:disabled { cursor: default; opacity: 0.45; }
-      #ostart:disabled:hover .oi {
-        color: var(--dim);
-        border-color: var(--line);
-        background: transparent;
-      }
-      /* Which side has the keyboard. xterm sets .focus on its own root. */
-      #term:has(.focus) { border-left-color: var(--accent); }
-      /* Only reached when WebGL is unavailable and xterm falls back to the DOM
-         renderer. That renderer sizes each row element to (cols × the cell
-         width it measured) and clips it, but the browser lays the same text
-         out at the font's true advance, which is wider — so the last glyph of
-         a full row gets shaved. Letting a row paint past its own box costs
-         nothing: it overruns by ~2px and still ends well inside the terminal,
-         which has ~8px to spare. `!important` because the renderer sets
-         overflow inline. Inert under WebGL, which builds no row elements. */
-      .xterm .xterm-rows > div { overflow: visible !important; }
       #empty {
         margin: auto;
         color: var(--dim);
       }
+      /* As in Claude's apps: a rounded box over the page, as wide as the
+         conversation above it, not a full-width bar. */
       #composer {
-        border-top: 1px solid var(--line);
-        background: var(--panel);
-        padding: 8px 10px;
+        background: var(--bg);
+        padding: 4px 18px 18px;
         display: none;
-        gap: 8px;
-        align-items: flex-end;
+        justify-content: center;
       }
       #composer.on { display: flex; }
       #msg {
         flex: 1;
+        max-width: 900px;
         resize: none;
-        min-height: 38px;
+        min-height: 52px;
         max-height: 40vh;
-        padding: 8px 10px;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        background: var(--bg);
+        padding: 14px 18px;
+        border: 1px solid #34343c;
+        border-radius: 16px;
+        background: #26262b;
         color: var(--fg);
-        font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, "PingFang SC", monospace;
+        font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
       }
-      #msg:focus { outline: none; border-color: var(--accent); }
+      #msg::placeholder { color: #7a7a85; }
+      #msg:focus { outline: none; border-color: #4a4a55; }
       #msg:disabled { opacity: 0.45; cursor: not-allowed; }
       #actions { display: flex; gap: 5px; align-items: center; flex: none; }
       .ib {
@@ -285,7 +224,7 @@
         font-size: 11px;
         color: var(--dim);
       }
-      label.f input {
+      label.f input, label.f select {
         width: 100%;
         box-sizing: border-box;
         padding: 7px 9px;
@@ -295,7 +234,7 @@
         color: var(--fg);
         font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
       }
-      label.f input:focus { outline: none; border-color: #3d3d47; }
+      label.f input:focus, label.f select:focus { outline: none; border-color: #3d3d47; }
       /* Shown for context, not to be changed — see the rename dialog. */
       label.f input:disabled { color: var(--dim); background: #0d0d11; cursor: default; }
       .mbox p.hint { margin: 0 0 16px; }
@@ -328,6 +267,170 @@
          itself in a status line below the composer. */
       .ib:disabled { opacity: 0.4; cursor: default; }
       .ib:disabled:hover { color: var(--dim); border-color: var(--line); background: transparent; }
+
+      #tools { display: flex; gap: 10px; align-items: center; }
+
+      /* Chat: the conversation read back from the transcript. */
+      #chat {
+        position: absolute;
+        inset: 0;
+        background: var(--bg);
+        overflow-y: auto;
+        padding: 14px 18px 24px;
+      }
+      #chat[hidden] { display: none; }
+      #chatlog, #live { max-width: 900px; margin: 0 auto; }
+      /* What the agent is doing now: under the last message while a turn runs. */
+      .working { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); margin: 0 0 18px; }
+      .working.waiting { color: #f0b35a; }
+      .working i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+      .working.waiting i { background: #f0b35a; animation: none; }
+      @keyframes pulse { 0%, 100% { opacity: 0.25; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.15); } }
+      .cm { margin: 0 0 18px; }
+      .cm .h { font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+      .cm .b { overflow-wrap: anywhere; line-height: 1.65; font-size: 14px; }
+      /* Typed here: a bubble on the right, as in Claude's apps. */
+      .cm.user { display: flex; justify-content: flex-end; }
+      .cm.user .b {
+        max-width: 75%;
+        background: #26262d;
+        padding: 8px 14px;
+        border-radius: 12px;
+      }
+      /* Pushed in by a channel server: a card naming the source. */
+      .cm.channel {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        border-radius: 10px;
+        padding: 10px 14px;
+      }
+      /* A run of tool calls: one quiet line, opened to read the inputs. */
+      .cm.tools { font-size: 12px; color: var(--dim); }
+      .cm.tools summary { cursor: pointer; }
+      .cm.tools summary:hover { color: var(--fg); }
+      .cm.tools .tl {
+        margin-top: 8px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+      }
+      .tc { padding: 8px 12px; }
+      .tc + .tc { border-top: 1px solid var(--line); }
+      .tc .n { color: var(--fg); margin-bottom: 4px; }
+      .tc .k { margin: 4px 0 2px; }
+      .tc pre {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 40vh;
+        overflow: auto;
+        color: var(--fg);
+        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .cm .b > :first-child { margin-top: 0; }
+      .cm .b > :last-child { margin-bottom: 0; }
+      .cm .b p { margin: 0 0 8px; }
+      .cm .b pre {
+        background: #101014;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px 10px;
+        overflow-x: auto;
+      }
+      .cm .b code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .cm .b :not(pre) > code { background: #101014; padding: 1px 4px; border-radius: 4px; }
+      .cm .b table { border-collapse: collapse; margin: 0 0 8px; }
+      .cm .b th, .cm .b td { border: 1px solid var(--line); padding: 3px 8px; }
+      .cm .b blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--line); color: var(--dim); }
+      .cm .b a { color: var(--accent); }
+      .cm .b ul, .cm .b ol { margin: 0 0 8px; padding-left: 22px; }
+      .cm .files { margin-top: 6px; font-size: 11px; color: var(--dim); }
+      .cm.note { text-align: center; font-size: 11px; color: var(--dim); }
+      .cm.note details { text-align: left; }
+      .cm.note summary { cursor: pointer; text-align: center; }
+      .cm.note pre { white-space: pre-wrap; font-size: 12px; max-height: 50vh; overflow: auto; }
+      #chat .more { text-align: center; color: var(--dim); font-size: 11px; margin: 4px 0 14px; }
+      /* Shown over the bottom of the log when new messages arrive while an
+         older part is being read; the log itself is left where it is. */
+      #newer {
+        position: absolute;
+        left: 50%;
+        bottom: 12px;
+        transform: translateX(-50%);
+        border: 1px solid #2f4a6b;
+        border-radius: 12px;
+        background: #1c2633;
+        color: #a9ccff;
+        font: inherit;
+        font-size: 11px;
+        padding: 3px 12px;
+        cursor: pointer;
+      }
+      #newer[hidden] { display: none; }
+      .tag {
+        display: inline-block;
+        padding: 0 5px;
+        margin-right: 5px;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        font-size: 10px;
+        line-height: 14px;
+        color: var(--dim);
+      }
+      #cerr {
+        padding: 4px 12px;
+        font-size: 12px;
+        color: #ff9090;
+        background: #2b1a1a;
+        border-top: 1px solid #5c2b2b;
+      }
+      #cerr[hidden] { display: none; }
+
+      /* What the agent is waiting on a person for: pinned under the log. */
+      #requests { max-height: 50vh; overflow-y: auto; }
+      #requests:empty { display: none; }
+      .rq {
+        margin: 8px 12px;
+        padding: 10px 14px;
+        border: 1px solid #5a4724;
+        border-radius: 10px;
+        background: #221d14;
+      }
+      .rq .t { font-weight: 600; margin-bottom: 6px; }
+      .rq pre {
+        margin: 0 0 8px;
+        padding: 6px 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: #101014;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 30vh;
+        overflow: auto;
+        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .rq .q { margin: 0 0 8px; }
+      .rq .qp { margin-bottom: 5px; }
+      .rq .opts { display: flex; flex-wrap: wrap; gap: 6px; }
+      .rq button, .rq input {
+        padding: 4px 11px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--fg);
+        font: inherit;
+        font-size: 12px;
+      }
+      .rq button { cursor: pointer; }
+      .rq button:hover { background: #26262d; }
+      .rq button.on { background: #2f3b52; border-color: #3d5f88; }
+      .rq button:disabled { opacity: 0.45; cursor: default; }
+      .rq button small { color: var(--dim); margin-left: 6px; }
+      .rq input { width: min(360px, 100%); margin-top: 6px; background: #101014; }
+      .rq input:focus { outline: none; border-color: var(--accent); }
+      .rq .row { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+      .rq .err { color: #ff9090; font-size: 12px; margin-right: auto; }
+      .rq .row .go { border-color: #3d5f88; background: #1c2633; }
     </style>
   </head>
   <body>
@@ -335,23 +438,27 @@
       <header>
         <b>Cork</b>
         <button id="new" class="ib" type="button"
-                title="New session — Claude Code here, with no chat behind it">
+                title="New session — an agent here, with no chat behind it">
           <svg viewBox="0 0 16 16"><path d="M7.3 2.6h1.4v4.7h4.7v1.4H8.7v4.7H7.3V8.7H2.6V7.3h4.7V2.6z"/></svg>
         </button>
       </header>
       <div id="list"></div>
     </aside>
     <main>
-      <div id="bar"><span id="who">select a session</span><span id="actions"></span></div>
-      <div id="term">
-        <div id="empty">no session selected</div>
-        <div id="offline" hidden>
-          <button id="ostart" type="button">
-            <div class="oi"><svg viewBox="0 0 16 16"><path d="M5 3.2v9.6c0 .4.4.6.7.4l7.2-4.8c.3-.2.3-.6 0-.8L5.7 2.8c-.3-.2-.7 0-.7.4z"/></svg></div>
-            <div class="ot">Click to start the session</div>
-          </button>
-        </div>
+      <div id="bar">
+        <span id="who">select a session</span>
+        <span id="tools"><span id="actions"></span></span>
       </div>
+      <div id="stage">
+        <div id="empty">no session selected</div>
+        <div id="chat" hidden>
+          <div id="chatlog"></div>
+          <div id="live"></div>
+        </div>
+        <button id="newer" type="button" hidden>New messages ↓</button>
+      </div>
+      <div id="requests"></div>
+      <div id="cerr" hidden></div>
       <div id="composer">
         <textarea id="msg" rows="1" placeholder="Write a message…"></textarea>
       </div>
@@ -370,18 +477,15 @@
       </div>
     </div>
 
-    <script src="/assets/xterm.js"></script>
-    <script src="/assets/addon-fit.js"></script>
-    <script src="/assets/addon-webgl.js"></script>
-    <script src="/assets/addon-clipboard.js"></script>
+    <script src="/assets/marked.js"></script>
     <script>
       // The token is kept in localStorage, which — unlike a cookie — is isolated
       // per origin (port included), so a second cork reached at 127.0.0.1 on
       // another port never receives this one's token. The first visit carries it
       // in ?token=…; stash it, then drop it from the address bar (and from the
       // bookmark the user is about to make). Every later request reads it back
-      // from here: an Authorization header on fetches, the ?token query on the WS
-      // (which cannot set headers). A reload finds it already in localStorage.
+      // from here, as an Authorization header. A reload finds it already in
+      // localStorage.
       const TOKEN_KEY = "cork_web_token";
       let TOKEN = "";
       try {
@@ -411,178 +515,41 @@
         return fetch(path, { ...opts, headers });
       }
 
-      let term = null;
-      let fit = null;
-      let ws = null;
       let current = null;
 
-      /**
-       * Enter or leave the not-running state. The overlay stands in for the pane,
-       * and the composer is greyed out with it — there is nothing to type into,
-       * and letting people try was what produced the race described in send().
-       *
-       * The placeholder is left alone: the overlay filling the screen already
-       * says the session is not running, and restating it in the composer just
-       * makes the same point twice. Being greyed out is enough on its own.
-       *
-       * Focus is deliberately not touched either — this runs on every poll, and
-       * stealing the keyboard back from the pane every few seconds would be worse
-       * than the problem it solved.
-       */
-      function setOffline(on) {
-        $("offline").hidden = !on;
-        $("ostart").disabled = busy;
-        $("msg").disabled = on;
-      }
-
-      // Same action as the header's start button — this one is just where the eye
-      // already is when the pane is empty.
-      $("ostart").onclick = () => {
-        if (!busy && current) startSession(current);
-      };
 
       $("new").onclick = () => {
         if (!busy) newSession();
       };
 
       function openSession(s) {
-        if (ws) { ws.close(); ws = null; }
         saveDraft();
         current = s.key;
-        // Restore before the pane work below, so the box is already right when
-        // the socket opens and focuses it.
         $("msg").value = drafts.get(s.key) ?? "";
         sizeComposer();
         render(sessions);
         renderActions();
-        $("who").textContent = `${s.chatName} · ${subtitle(s)}`;
+        renderWho();
         $("empty")?.remove();
         $("composer").classList.add("on");
-
-        if (!term) {
-          term = new Terminal({
-            // Prefer locally installed programming fonts for the cell metrics,
-            // then fall back to local CJK fonts for characters they can't draw.
-            fontFamily:
-              '"Google Sans Code", "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono", ' +
-              '"Noto Sans Mono CJK SC", "Sarasa Mono SC", "PingFang SC", "Hiragino Sans GB", ' +
-              '"Noto Sans SC", "Microsoft YaHei", monospace',
-            fontSize: 13,
-            // A trackpad emits a stream of small wheel events — a few px of
-            // deltaY each — and xterm quietly scales anything under 50px down
-            // to 30% of its travel. A slow two-finger drag therefore moves the
-            // pane a fifth as far as the same distance flicked quickly, and far
-            // less than the native terminal, which applies no such damping.
-            // This multiplier is applied before the damping, so it cancels it.
-            // A mouse wheel reports 100+ per notch and is never damped, so it
-            // does get faster here; trackpads are what this view is driven by.
-            scrollSensitivity: 3,
-            cursorBlink: true,
-            theme: { background: "#16161a", foreground: "#d6d6dd" },
-          });
-          fit = new FitAddon.FitAddon();
-          term.loadAddon(fit);
-          // Claude Code copies through `tmux load-buffer -w`, and the -w makes
-          // tmux emit an OSC 52 carrying the same text. With no handler for it
-          // xterm drops the sequence, so a selection made in the pane never
-          // reaches the clipboard of whatever machine runs this browser — the
-          // text is left sitting in a tmux buffer on the remote host.
-          //
-          // The provider is write-only on purpose. OSC 52 also defines a read
-          // direction, and the stock provider answers it from
-          // navigator.clipboard.readText(), which would let anything able to
-          // write bytes to the pty siphon off the local clipboard.
-          try {
-            term.loadAddon(
-              new ClipboardAddon.ClipboardAddon(undefined, {
-                async readText() {
-                  return "";
-                },
-                async writeText(selection, text) {
-                  // OSC 52 carries a selection field, and tmux leaves it empty
-                  // — it emits `ESC]52;;<base64>`, which xterm hands through
-                  // verbatim. Accepting only "c" therefore drops every copy
-                  // made inside tmux, which is all of them here. xterm's own
-                  // spec reads an omitted field as naming the clipboard.
-                  if (selection !== "c" && selection !== "") return;
-                  try {
-                    await navigator.clipboard.writeText(text);
-                  } catch (e) {
-                    // Refused: no transient user activation behind this write,
-                    // served over plain http on a LAN address rather than
-                    // localhost, or the tab is unfocused. Nothing to fall back
-                    // to, but say so — a silent drop here is indistinguishable
-                    // from a copy that never arrived.
-                    console.warn("clipboard write refused:", e && e.message);
-                  }
-                },
-              }),
-            );
-          } catch {
-            // The addon script did not load — a stale dist whose server has no
-            // route for it, or a blocked request. Copy then stays as it was
-            // before this addon: text lands in the tmux buffer, reachable with
-            // prefix + ]. A convenience must never take the pane down with it.
-          }
-          term.open($("term"));
-          // The DOM renderer hands a whole row to the browser to lay out, and
-          // the browser's own advance widths do not add up to what xterm sized
-          // the row for — a 147-column line comes out ~2px too wide and the
-          // row's overflow:hidden shaves the last glyph. WebGL draws each cell
-          // into the grid itself, so a row cannot end up wider than its box.
-          // Must come after open(): the addon needs the screen element.
-          try {
-            const webgl = new WebglAddon.WebglAddon();
-            // A lost context leaves the canvas blank with no way back, so drop
-            // the addon and let xterm fall back to the DOM renderer.
-            webgl.onContextLoss(() => webgl.dispose());
-            term.loadAddon(webgl);
-          } catch {
-            // No WebGL here (blocklisted GPU, headless without swiftshader).
-            // The DOM renderer stays — worse glyph clipping, still usable.
-          }
-          term.onData((d) => {
-            if (ws && ws.readyState === 1) {
-              ws.send(JSON.stringify({ type: "input", data: d }));
-            }
-          });
-          boxWatcher.observe($("term"));
-        }
-        term.reset();
-
-        // Nothing to attach to, and nothing to type into: bringing the pane up is
-        // the only thing that can be done here, and the start button is how.
-        // Composing was allowed at one point and it raced — the text and its
-        // carriage return arrived while Claude Code was still booting (and while
-        // the daemon was dismissing its startup dialog with Enters of its own),
-        // so the message would land in the prompt but not be submitted.
-        setOffline(!s.alive);
-        if (!s.alive) return;
-
-        const proto = location.protocol === "https:" ? "wss" : "ws";
-        // The browser WebSocket API cannot set headers, so the token rides in the
-        // query here (read from localStorage, sent only to our own origin).
-        ws = new WebSocket(
-          `${proto}://${location.host}/ws?session=${encodeURIComponent(s.key)}` +
-            `&token=${encodeURIComponent(TOKEN)}`
-        );
-        ws.onopen = () => { sendFit(); focusComposer(); };
-        ws.onmessage = (e) => term.write(e.data);
-        ws.onclose = () => term.write("\r\n\x1b[90m— detached —\x1b[0m\r\n");
+        $("chat").hidden = false;
+        hideSendError();
+        resetRequests();
+        live.state = null;
+        renderLive();
+        watchEvents(s.key);
+        loadHistory(true);
+        loadRequests();
+        focusComposer();
       }
 
-      /**
-       * Type into the pane, exactly as if the text had been typed in the terminal.
-       *
-       * It used to be handed to the daemon instead, which fed it in as a channel
-       * message — the model then answered over the chat, and this view, which has
-       * only the pane to show, missed the reply. Going through the pane keeps the
-       * whole exchange where it is being read.
-       *
-       * The cost is that the chat no longer sees this side of the conversation.
-       * That is the point: a message typed here is addressed to the pane, not to
-       * the group.
-       */
+      /** The header caption for the open session. */
+      function renderWho() {
+        const s = sessions.find((x) => x.key === current);
+        if (!s) return;
+        $("who").textContent = `${s.chatName} · ${subtitle(s)}`;
+      }
+
       /**
        * A key the IME consumed: Enter mid-composition commits the pinyin as
        * letters, so the field keeps it and nothing is submitted or dismissed.
@@ -591,55 +558,54 @@
        */
       const imeHandled = (e) => e.isComposing || e.keyCode === 229;
 
-      /** How long the Enter trails the text it submits — see send(). */
-      const SUBMIT_DELAY_MS = 50;
+      let sending = false;
 
-      function send() {
+      /**
+       * Hand the text to the session, as if it came from a chat. On failure the
+       * draft stays in the composer and the reason shows briefly above it.
+       */
+      async function send() {
         const text = $("msg").value;
-        if (!text.trim() || !current) return;
-        // The composer is disabled whenever the pane is down, so this only has to
-        // guard against a socket that dropped between keystroke and send. It used
-        // to start the session first, which raced: the text and its carriage
-        // return could arrive while Claude Code was still booting — and while the
-        // daemon was dismissing the startup dialog with Enters of its own — so the
-        // message landed in the prompt without being submitted.
-        if (!ws || ws.readyState !== 1) {
-          console.error("send: no socket to the pane"); // text stays in the composer
+        const key = current;
+        if (!text.trim() || !key || sending) return;
+        sending = true;
+        try {
+          const r = await api("/api/session/send", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ session: key, text }),
+          });
+          if (!r.ok) throw new Error((await r.text().catch(() => "")) || `status ${r.status}`);
+          drafts.delete(key);
+          // Typing may have gone on while the request was out; keep anything new.
+          if (current === key && $("msg").value === text) {
+            $("msg").value = "";
+            sizeComposer();
+          }
+          hideSendError();
+        } catch (e) {
+          showSendError(`Could not send: ${e.message || e}`);
           return;
+        } finally {
+          sending = false;
         }
+        if (current !== key) return;
+        stickToBottom();
+        poll();
+        // A stopped session is started by the send; let the list catch up.
+        if (!sessions.find((s) => s.key === key)?.alive) setTimeout(refresh, 1500);
+      }
 
-        // Sent as a bracketed paste when the pane asks for it, and the carriage
-        // return that submits it follows a moment later, on its own.
-        //
-        // Bare text followed at once by "\r" loses the Enter whenever the two
-        // arrive in the same read: Claude Code takes a burst of many characters
-        // for a paste and swallows a CR inside it as part of the pasted content,
-        // so a long multi-line message sits in the prompt unsent. Measured
-        // through tmux: six sends out of six stuck, and the same text went
-        // through every time once the CR trailed it by 5ms or more. That is also
-        // why it only failed sometimes from here — the socket occasionally put
-        // that gap in.
-        //
-        // The markers say "this is one block" outright — wrapped, the same text
-        // submitted three times out of three with no gap at all — so they are
-        // used whenever the program in the pane has turned bracketed paste on.
-        // Claude Code does, at startup, and tmux relays that mode to every
-        // attached client, so this terminal's own flag reports the pane's state.
-        // Without it the markers would reach the program as stray bytes, and the
-        // text goes bare. The delay covers that case, and costs nothing in the
-        // other.
-        const sock = ws; // the Enter must go to the pane the text went to
-        const data = term && term.modes.bracketedPasteMode
-          ? "\x1b[200~" + text + "\x1b[201~"
-          : text;
-        sock.send(JSON.stringify({ type: "input", data }));
-        setTimeout(() => {
-          if (sock.readyState === 1) sock.send(JSON.stringify({ type: "input", data: "\r" }));
-        }, SUBMIT_DELAY_MS);
-        $("msg").value = "";
-        drafts.delete(current); // it went to the pane; it is not a draft any more
-        sizeComposer();
-        $("msg").focus(); // stay in the composer; the pane takes focus only on click
+      let errTimer = null;
+      function showSendError(text) {
+        $("cerr").textContent = text;
+        $("cerr").hidden = false;
+        clearTimeout(errTimer);
+        errTimer = setTimeout(hideSendError, 5000);
+      }
+      function hideSendError() {
+        clearTimeout(errTimer);
+        $("cerr").hidden = true;
       }
 
       $("msg").addEventListener("keydown", (e) => {
@@ -650,19 +616,12 @@
       });
       $("msg").addEventListener("input", sizeComposer);
 
-      // Esc is not intercepted here. It used to hand the keyboard back to the
-      // composer, but Escape belongs to the TUI: Claude Code closes /status and
-      // its permission prompts with it, and a dialog that cannot be dismissed is
-      // worse than needing a click to move focus. Clicking either box switches
-      // focus, and xterm only reads the keyboard while it is focused, so the two
-      // never fight over it.
-
       /**
        * Half-written messages, per session.
        *
        * There is one composer for every session, so without this a draft
        * followed the eye from one session to the next and could be sent into
-       * the wrong pane. Kept in memory only: a reload starts clean, which is
+       * the wrong one. Kept in memory only: a reload starts clean, which is
        * what a reload is for.
        */
       const drafts = new Map();
@@ -687,36 +646,15 @@
       }
 
       function sizeComposer() {
+        const box = $("chat");
+        const bottom = atBottom();
         const t = $("msg");
         t.style.height = "auto";
-        t.style.height = Math.min(t.scrollHeight, window.innerHeight * 0.4) + "px";
-        // #term shrinks as the composer grows; boxWatcher picks that up and re-fits.
+        // border-box: scrollHeight leaves out the border.
+        t.style.height = Math.min(t.scrollHeight + 2, window.innerHeight * 0.4) + "px";
+        // The log shrinks as the composer grows; keep its newest line in view.
+        if (bottom) box.scrollTop = box.scrollHeight;
       }
-
-      // tmux sizes the pane to its client, so the pane must track the browser.
-      //
-      // FitAddon derives the column count from the measured width of one cell. If
-      // it measures before the font is ready the cell comes out too narrow, it asks
-      // for more columns than actually fit, and once the real font lands every line
-      // overflows the container and gets clipped on the right. So: never fit until
-      // document.fonts is settled, and re-fit whenever the box itself changes size
-      // (a window resize is only one of the ways that happens — the composer
-      // growing is another).
-      let fontsReady = false;
-      document.fonts.ready.then(() => {
-        fontsReady = true;
-        sendFit();
-      });
-
-      function sendFit() {
-        if (!fit || !term || !fontsReady) return;
-        fit.fit();
-        if (ws && ws.readyState === 1) {
-          ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-        }
-      }
-
-      const boxWatcher = new ResizeObserver(() => sendFit());
 
       let sessions = [];
       let defaultWorkspace = ""; // prefill for the create dialog; comes with the list
@@ -768,20 +706,20 @@
         dialog({
           title: "Delete this session?",
           html:
-            `<b>${escapeHtml(name)}</b> — stops Claude Code and drops Cork's ` +
+            `<b>${escapeHtml(name)}</b> — stops the agent and drops Cork's ` +
             `record of it. ` +
             (local
-              ? `Claude's own session file is untouched and stays resumable.`
-              : `The chat itself is untouched, and so is Claude's own session ` +
+              ? `The agent's own session file is untouched and stays resumable.`
+              : `The chat itself is untouched, and so is the agent's own session ` +
                 `file, which stays resumable.`),
           ok: "Delete",
           danger: true,
         });
 
       /**
-       * Open a Claude Code session with no chat behind it. Named and pointed at
-       * a workspace here, because those are the only two things cork cannot
-       * infer — everything else about it matches a chat session.
+       * Open an agent session with no chat behind it. Named, pointed at a
+       * workspace and given an agent here, because those are the things cork
+       * cannot infer — everything else about it matches a chat session.
        */
       async function newSession() {
         const ws = escapeHtml(defaultWorkspace);
@@ -792,21 +730,25 @@
             `<input id="fname" type="text" placeholder="optional" autocomplete="off"></label>` +
             `<label class="f"><span>Workspace</span>` +
             `<input id="fws" type="text" value="${ws}" spellcheck="false" autocomplete="off"></label>` +
-            `<p class="hint">Claude Code runs here with no channel and no Stop hook — ` +
-            `it talks to you in this terminal only.</p>`,
+            `<label class="f"><span>Agent</span><select id="fagent">` +
+            `<option value="claude" selected>Claude</option><option value="codex">Codex</option>` +
+            `</select></label>` +
+            `<p class="hint">The agent runs with no chat behind it — ` +
+            `it talks to you on this page only.</p>`,
           ok: "Create",
           focus: "fname",
         });
         if (!goahead) return;
         const name = $("fname")?.value || "";
         const workspace = $("fws")?.value || "";
+        const agent = $("fagent")?.value || "claude";
         busy = true;
         renderActions();
         try {
           const r = await api("/api/session/create", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ name, workspace }),
+            body: JSON.stringify({ name, workspace, agent }),
           });
           if (!r.ok) throw new Error(await r.text());
           const { key } = await r.json();
@@ -849,9 +791,9 @@
           s.chatType === "group" ? ["Mention", s.mentionRequired ? "on" : "off"] : null,
           ["Workspace", s.workspace],
           ["Cork session", s.key],
-          ["Claude session", s.sessionId],
-          ["Claude context", s.claudeContext],
-          ["Terminal", s.terminal],
+          ["Agent", s.agent],
+          ["Agent session", s.sessionId],
+          ["Context", s.context],
         ].filter(Boolean);
         await dialog({
           title: "Session info",
@@ -893,7 +835,6 @@
       // Both buttons act on whichever session is open, so they sit in the header
       // beside its name rather than repeating on every row of the list.
       function renderActions() {
-        $("ostart").disabled = busy; // shares the in-flight state with the header
         const box = $("actions");
         box.innerHTML = "";
         const s = sessions.find((x) => x.key === current);
@@ -915,10 +856,10 @@
         add("Info — what /status reports for this session", ICON.info,
           () => showInfo(s.key));
         if (s.alive) {
-          add("Stop — end the Claude Code process, keep the session", ICON.stop,
+          add("Stop — end the agent process, keep the session", ICON.stop,
             () => stopSession(s.key));
         } else {
-          add("Start — bring up Claude Code, resuming this session", ICON.start,
+          add("Start — bring up the agent, resuming this session", ICON.start,
             () => startSession(s.key));
         }
         add(
@@ -939,8 +880,7 @@
           body: JSON.stringify({ session: key, ...extra }),
         });
 
-      /** Poll until the pane is up, so we attach only once there is something to
-       *  attach to. Claude Code takes a couple of seconds to boot. */
+      /** Poll until the agent is up; it takes a moment to boot. */
       async function waitAlive(key, timeoutMs = 25000) {
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
@@ -955,7 +895,7 @@
 
       /**
        * Run one lifecycle action with its button disabled for the duration —
-       * that, and the pane appearing or going away, is the whole of the feedback.
+       * that, and the session coming up or going away, is the whole of the feedback.
        * Failures go to the console rather than into the page.
        */
       async function runAction(action, key, extra) {
@@ -982,7 +922,7 @@
         render(sessions);
         renderActions();
         if (!up) {
-          console.error("start: pane never came up for", key);
+          console.error("start: session never came up for", key);
           return false;
         }
         if (current === key) openSession(sessions.find((s) => s.key === key));
@@ -991,7 +931,6 @@
 
       async function stopSession(key) {
         if (!(await runAction("stop", key))) { renderActions(); return; }
-        if (ws) { ws.close(); ws = null; } // its pane is gone; don't hold the socket
         await refresh();
       }
 
@@ -999,25 +938,28 @@
         if (!(await runAction("delete", key))) { renderActions(); return; }
         drafts.delete(key); // nothing left to send it to
         if (current === key) {
-          if (ws) { ws.close(); ws = null; }
           current = null;
-          term?.reset();
+          chat.gen++; // drop any page still on its way
+          $("chatlog").innerHTML = "";
+          $("chat").hidden = true;
+          $("newer").hidden = true;
+          resetRequests();
           $("msg").value = "";
           sizeComposer();
           $("who").textContent = "select a session";
           $("composer").classList.remove("on");
-          setOffline(false); // nothing is selected, so nothing is "not running"
+          hideSendError();
         }
         await refresh();
       }
 
       /**
        * The second line of a list row, and the same text in the header: the
-       * channel, then the workspace. A local session shows "local" like the
-       * others show "lark", so every row reads the same way.
+       * agent, the channel, then the workspace. A local session shows "local"
+       * like the others show "lark", so every row reads the same way.
        */
       function subtitle(s) {
-        return [s.channel, s.workspace].join(" · "); // plain text; the HTML caller escapes it
+        return [s.agent || "claude", s.channel, s.workspace].join(" · "); // plain text; the HTML caller escapes it
       }
 
       function render(list) {
@@ -1028,7 +970,8 @@
           const name = s.chatName + (s.isThread ? " ⤷ thread" : "");
           el.innerHTML =
             `<div class="n"><i class="dot${s.alive ? " live" : ""}"></i>${escapeHtml(name)}</div>` +
-            `<div class="m">${escapeHtml(subtitle(s))}</div>`;
+            `<div class="m"><span class="tag">${escapeHtml(s.agent || "claude")}</span>` +
+            `${escapeHtml([s.channel, s.workspace].join(" · "))}</div>`;
           // A stopped session opens too — dimmed, but reachable, so it can be
           // started (or dropped) from here rather than only from its chat.
           el.onclick = () => openSession(s);
@@ -1109,12 +1052,571 @@
         await refresh();
         // The header caption is written when a session is opened, so refresh()
         // alone leaves the old title up there for the one that is on screen.
-        const open = sessions.find((x) => x.key === current);
-        if (open) $("who").textContent = `${open.chatName} · ${subtitle(open)}`;
+        renderWho();
       }
 
       const escapeHtml = (t) =>
         t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+      // ---- Chat view -------------------------------------------------------
+      //
+      // The conversation as read back from the agent's transcript: what came in
+      // from a chat or was typed here, what the model said, and what it sent
+      // back through the reply tool. Loaded when the session is opened, then
+      // re-read every few seconds while it runs (see poll()).
+      //
+      // Paged from the end: the server reads the transcript backwards and answers
+      // with a byte offset to continue from, so a session weeks long opens as fast
+      // as a new one. Older pages load as the top of the log scrolls into view.
+
+      const esc = (s) =>
+        String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+      // Model text is shown as Markdown, but never as live HTML: raw HTML in it is
+      // printed as text, a link only goes to http(s)/mailto, and an image — a
+      // local path, in a cork reply — is named rather than fetched.
+      const md = typeof marked !== "undefined" ? new marked.Marked({ gfm: true, breaks: true }) : null;
+      md?.use({
+        renderer: {
+          html({ text }) {
+            return esc(text);
+          },
+          link({ href, title, tokens }) {
+            const label = this.parser.parseInline(tokens);
+            if (!/^(https?:|mailto:)/i.test(href || "")) return label;
+            const t = title ? ` title="${esc(title)}"` : "";
+            return `<a href="${esc(href)}"${t} target="_blank" rel="noopener noreferrer">${label}</a>`;
+          },
+          image({ href, text }) {
+            return `<code>🖼 ${esc(text || href || "image")}</code>`;
+          },
+        },
+      });
+      const renderMd = (text) => {
+        if (!md) return `<p>${esc(text).replace(/\n/g, "<br>")}</p>`;
+        try {
+          return md.parse(text);
+        } catch {
+          return `<p>${esc(text)}</p>`;
+        }
+      };
+
+      const fmtTime = (ts) => {
+        if (!ts) return "";
+        const d = new Date(ts);
+        if (isNaN(d)) return "";
+        const sameDay = d.toDateString() === new Date().toDateString();
+        return sameDay
+          ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+          : d.toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+      };
+
+      // Laid out the way Claude's own apps show a conversation, by general
+      // rules rather than anything cork-specific: the model's words as plain
+      // text; what was typed here as a bubble on the right; a message pushed in
+      // by a channel server as a card naming its source (and its sender, when
+      // the channel gives one); and each run of tool calls folded into one line
+      // that opens to show every call's input. Times are on hover only.
+      function itemEl(it) {
+        const el = document.createElement("div");
+        el.className = "cm " + it.kind;
+        const time = fmtTime(it.ts);
+        if (time) el.title = time;
+        if (it.kind === "note") {
+          el.innerHTML = it.detail
+            ? `<details><summary>— ${esc(it.text)} —</summary><pre>${esc(it.detail)}</pre></details>`
+            : `— ${esc(it.text)} —`;
+          return el;
+        }
+        let head = "";
+        if (it.kind === "channel") {
+          const who = [it.sender, it.chat].filter(Boolean).map(esc).join(" · ");
+          head = `<div class="h">Message from ${esc(it.source)}${who ? ` · ${who}` : ""}</div>`;
+        }
+        el.innerHTML = `${head}<div class="b">${renderMd(it.text || "")}</div>`;
+        return el;
+      }
+
+      // `mcp__cork-channel__reply` reads as `cork-channel: reply`.
+      const toolName = (n) => {
+        const m = /^mcp__(.+?)__(.+)$/.exec(n);
+        return m ? `${m[1]}: ${m[2]}` : n;
+      };
+
+      function toolCallEl(t) {
+        const el = document.createElement("div");
+        el.className = "tc";
+        const time = fmtTime(t.ts);
+        if (time) el.title = time;
+        const rows = Object.entries(t.input || {})
+          .map(([k, v]) => `<div class="k">${esc(k)}</div><pre>${esc(v)}</pre>`)
+          .join("");
+        el.innerHTML = `<div class="n">${esc(toolName(t.name))}</div>${rows}`;
+        return el;
+      }
+
+      /** One folded line for a run of tool calls; `calls` grows if a page above adds more. */
+      function toolGroupEl(calls) {
+        const el = document.createElement("details");
+        el.className = "cm tools";
+        el._calls = calls.slice();
+        el.innerHTML = `<summary></summary><div class="tl"></div>`;
+        for (const t of calls) el.querySelector(".tl").appendChild(toolCallEl(t));
+        labelToolGroup(el);
+        return el;
+      }
+
+      function labelToolGroup(el) {
+        const counts = new Map();
+        for (const t of el._calls) {
+          const n = toolName(t.name);
+          counts.set(n, (counts.get(n) || 0) + 1);
+        }
+        const parts = [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n));
+        el.querySelector("summary").textContent = `Used ${parts.join(", ")}`;
+      }
+
+      /** The page's items as elements, with each run of tool calls folded into one. */
+      function pageEls(items) {
+        const out = [];
+        let run = [];
+        const flush = () => {
+          if (run.length) out.push(toolGroupEl(run));
+          run = [];
+        };
+        for (const it of items) {
+          if (it.kind === "tool") run.push(it);
+          else {
+            flush();
+            out.push(itemEl(it));
+          }
+        }
+        flush();
+        return out;
+      }
+
+      // One load at a time, for one session; `gen` drops an answer that comes back
+      // after the user has moved on to another session or reloaded. `sig` is the
+      // newest page as last drawn, `pending` a newer one held back while the user
+      // reads further up.
+      const chat = { key: null, before: null, done: false, loading: false, gen: 0, sig: null, pending: null };
+
+      const pageSig = (page) => {
+        const items = page.items || [];
+        return `${JSON.stringify(page).length}|${page.before}|${JSON.stringify(items[items.length - 1] ?? null)}`;
+      };
+
+      const atBottom = () => {
+        const box = $("chat");
+        return box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      };
+
+      const stickToBottom = () => {
+        const box = $("chat");
+        box.scrollTop = box.scrollHeight;
+      };
+
+      async function loadHistory(reset) {
+        const key = current;
+        if (!key) return;
+        const log = $("chatlog");
+        if (reset) {
+          chat.gen++;
+          Object.assign(chat, { key, before: null, done: false, loading: false, sig: null, pending: null });
+          $("newer").hidden = true;
+          log.innerHTML = `<div class="more">Loading…</div>`;
+        }
+        if (chat.loading || chat.done) return;
+        chat.loading = true;
+        const gen = chat.gen;
+        const q = new URLSearchParams({ session: key, limit: "80" });
+        if (chat.before !== null) q.set("before", String(chat.before));
+        let page;
+        try {
+          const r = await api(`/api/session/history?${q}`);
+          if (!r.ok) throw new Error(await r.text());
+          page = await r.json();
+        } catch (e) {
+          if (gen === chat.gen) {
+            chat.loading = false;
+            log.querySelector(".more")?.remove();
+            log.insertAdjacentHTML("afterbegin", `<div class="more">Could not load: ${esc(e.message || e)}</div>`);
+          }
+          return;
+        }
+        if (gen !== chat.gen) return;
+        if (chat.before === null) chat.sig = pageSig(page);
+        placePage(page);
+      }
+
+      /** Put a fetched page above whatever is on screen (or as the first page). */
+      function placePage(page) {
+        const log = $("chatlog");
+        const box = $("chat");
+        const first = chat.before === null;
+        const prevHeight = box.scrollHeight;
+        const prevTop = box.scrollTop;
+        log.querySelector(".more")?.remove();
+        const els = pageEls(page.items);
+        // A run of tool calls cut by the page boundary: the older part joins the
+        // group already on screen rather than drawing a second line.
+        const top = log.firstElementChild;
+        const last = els[els.length - 1];
+        if (last?.classList.contains("tools") && top?.classList.contains("tools")) {
+          const list = top.querySelector(".tl");
+          last._calls.slice().reverse().forEach((t) => list.insertBefore(toolCallEl(t), list.firstChild));
+          top._calls = [...last._calls, ...top._calls];
+          labelToolGroup(top);
+          els.pop();
+        }
+        const frag = document.createDocumentFragment();
+        for (const el of els) frag.appendChild(el);
+        log.insertBefore(frag, log.firstChild);
+        chat.before = page.before;
+        chat.done = page.done;
+        if (first && !page.items.length && page.done) {
+          log.innerHTML = `<div class="more">No conversation yet</div>`;
+        } else if (page.done) {
+          log.insertAdjacentHTML("afterbegin", `<div class="more">Beginning of the conversation</div>`);
+        }
+        // Newest at the bottom on first open; an older page goes in above what
+        // is being read without moving it.
+        if (first) box.scrollTop = box.scrollHeight;
+        else box.scrollTop = prevTop + (box.scrollHeight - prevHeight);
+        chat.loading = false;
+
+        // A short page (or a first page shorter than the window) leaves nothing
+        // to scroll, so the scroll handler would never ask for more.
+        if (!chat.done && box.scrollHeight <= box.clientHeight + 200) loadHistory(false);
+      }
+
+      // A run of tool calls is known by its first call; used to keep the ones
+      // the user opened open across a redraw.
+      const groupId = (el) => {
+        const t = el._calls?.[0];
+        return t ? `${t.ts}|${t.name}|${JSON.stringify(t.input)}` : "";
+      };
+
+      /**
+       * Redraw from a newer newest page. Older pages already loaded are dropped
+       * and come back as the user scrolls up — this only runs while the bottom
+       * is in view, where they are out of sight anyway.
+       */
+      function showNewest(page) {
+        const log = $("chatlog");
+        const opened = new Set([...log.querySelectorAll("details.tools[open]")].map(groupId));
+        chat.gen++;
+        Object.assign(chat, { key: current, before: null, done: false, loading: false, sig: pageSig(page), pending: null });
+        $("newer").hidden = true;
+        log.innerHTML = "";
+        placePage(page);
+        if (opened.size) {
+          for (const el of log.querySelectorAll("details.tools")) if (opened.has(groupId(el))) el.open = true;
+          stickToBottom();
+        }
+      }
+
+      /** A newest page from the poll: drawn now, or held while the user reads above. */
+      function onNewest(page) {
+        const sig = pageSig(page);
+        if (sig === chat.sig) return;
+        if (atBottom()) showNewest(page);
+        else {
+          chat.pending = page;
+          chat.sig = sig;
+          $("newer").hidden = false;
+        }
+      }
+
+      $("newer").onclick = () => {
+        if (chat.pending) showNewest(chat.pending);
+        stickToBottom();
+      };
+
+      $("chat").addEventListener("scroll", () => {
+        if (chat.pending && atBottom()) showNewest(chat.pending);
+        else if ($("chat").scrollTop < 300) loadHistory(false);
+      });
+
+      // ---- Pending requests -------------------------------------------------
+      //
+      // Permission prompts and questions the agent is waiting on, as cards under
+      // the log. Choices made on a card are kept per request id, so a redraw
+      // (when the set of requests changes) does not lose them.
+
+      const reqs = { sig: null, list: [], state: new Map() };
+
+      function resetRequests() {
+        reqs.sig = null;
+        reqs.list = [];
+        reqs.state.clear();
+        $("requests").innerHTML = "";
+      }
+
+      async function loadRequests() {
+        const key = current;
+        if (!key) return;
+        try {
+          const r = await api(`/api/session/requests?session=${encodeURIComponent(key)}`);
+          if (!r.ok) return;
+          const { requests } = await r.json();
+          if (key === current) setRequests(requests || []);
+        } catch (e) {
+          console.warn("requests:", e);
+        }
+      }
+
+      function setRequests(list) {
+        const sig = JSON.stringify(list);
+        if (sig === reqs.sig) return;
+        reqs.sig = sig;
+        reqs.list = list;
+        for (const id of reqs.state.keys()) if (!list.some((r) => r.id === id)) reqs.state.delete(id);
+        renderRequests();
+      }
+
+      function renderRequests() {
+        const bottom = atBottom();
+        const box = $("requests");
+        box.innerHTML = "";
+        for (const r of reqs.list) box.appendChild(requestEl(r));
+        if (bottom) stickToBottom();
+      }
+
+      function reqState(r) {
+        let st = reqs.state.get(r.id);
+        if (!st) {
+          st = { answers: r.questions.map(() => null), text: r.questions.map(() => ""), sending: false, error: "" };
+          reqs.state.set(r.id, st);
+        }
+        return st;
+      }
+
+      const complete = (st) => st.answers.every((a) => a && (a.text || a.choices?.length));
+
+      function requestEl(r) {
+        const st = reqState(r);
+        const card = document.createElement("div");
+        card.className = "rq";
+        card.innerHTML =
+          `<div class="t">${esc(r.title || "The agent is waiting for an answer")}</div>` +
+          (r.detail ? `<pre>${esc(r.detail)}</pre>` : "");
+        const redraw = () => card.replaceWith(requestEl(r));
+        // One single-select question with nothing to type: a click is the answer.
+        const oneClick =
+          r.questions.length === 1 && !r.questions[0].multiSelect && !r.questions[0].allowsText;
+
+        r.questions.forEach((q, i) => {
+          const qe = document.createElement("div");
+          qe.className = "q";
+          if (q.prompt) qe.insertAdjacentHTML("beforeend", `<div class="qp">${esc(q.prompt)}</div>`);
+          const opts = document.createElement("div");
+          opts.className = "opts";
+          q.options.forEach((o, k) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            const chosen = st.answers[i]?.choices?.includes(k);
+            b.className = chosen ? "on" : "";
+            b.innerHTML = esc(o.label) + (o.hint ? `<small>${esc(o.hint)}</small>` : "");
+            if (o.hint) b.title = o.hint;
+            b.disabled = st.sending;
+            b.onclick = () => {
+              const cur = st.answers[i]?.choices || [];
+              let choices;
+              if (q.multiSelect) choices = cur.includes(k) ? cur.filter((c) => c !== k) : [...cur, k].sort((x, y) => x - y);
+              else choices = [k];
+              st.answers[i] = choices.length ? { choices } : null;
+              st.text[i] = "";
+              if (oneClick) submitRequest(r);
+              else redraw();
+            };
+            opts.appendChild(b);
+          });
+          qe.appendChild(opts);
+          if (q.allowsText) {
+            const inp = document.createElement("input");
+            inp.type = "text";
+            inp.placeholder = q.options.length ? "Or type an answer…" : "Type an answer…";
+            inp.value = st.text[i];
+            inp.disabled = st.sending;
+            inp.oninput = () => {
+              st.text[i] = inp.value;
+              if (inp.value.trim()) {
+                st.answers[i] = { text: inp.value };
+                opts.querySelectorAll("button.on").forEach((b) => b.classList.remove("on"));
+              } else if (st.answers[i]?.text !== undefined) {
+                st.answers[i] = null;
+              }
+              go.disabled = st.sending || !complete(st);
+            };
+            inp.onkeydown = (e) => {
+              if (e.key !== "Enter" || imeHandled(e)) return;
+              e.preventDefault();
+              if (complete(st)) submitRequest(r);
+            };
+            qe.appendChild(inp);
+          }
+          card.appendChild(qe);
+        });
+
+        const row = document.createElement("div");
+        row.className = "row";
+        if (st.error) row.insertAdjacentHTML("beforeend", `<span class="err">${esc(st.error)}</span>`);
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.textContent = "Cancel";
+        cancel.disabled = st.sending;
+        cancel.onclick = () => submitRequest(r, { cancel: true });
+        row.appendChild(cancel);
+        const go = document.createElement("button");
+        go.type = "button";
+        go.className = "go";
+        go.textContent = "Submit";
+        go.disabled = st.sending || !complete(st);
+        go.onclick = () => submitRequest(r);
+        if (!oneClick) row.appendChild(go);
+        card.appendChild(row);
+        return card;
+      }
+
+      async function submitRequest(r, answer) {
+        const key = current;
+        const st = reqState(r);
+        if (st.sending || !key) return;
+        answer ??= { answers: st.answers.map((a) => (a.text !== undefined ? { text: a.text } : { choices: a.choices })) };
+        st.sending = true;
+        st.error = "";
+        renderRequests();
+        try {
+          const res = await api("/api/session/answer", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ session: key, id: r.id, answer }),
+          });
+          // 409: it is no longer waiting — answered elsewhere, or gone.
+          if (!res.ok && res.status !== 409) throw new Error((await res.text().catch(() => "")) || `status ${res.status}`);
+          if (key !== current) return;
+          reqs.state.delete(r.id);
+          reqs.list = reqs.list.filter((x) => x.id !== r.id);
+          reqs.sig = null; // whatever the next poll says is news
+          renderRequests();
+          poll();
+          // The list's "needs answer" tag is out of date now too.
+          refresh().then(renderWho).catch(() => {});
+        } catch (e) {
+          st.sending = false;
+          st.error = `Could not answer: ${e.message || e}`;
+          if (key === current) renderRequests();
+        }
+      }
+
+      // ---- Live state --------------------------------------------------------
+      //
+      // What the open session's agent is doing, pushed by /api/session/events,
+      // drawn under the log in #live. The log itself is only ever the agent's
+      // own: an event just says when to read it again. Both are drawn
+      // under the log in #live; the log itself is only ever the agent's own.
+
+      const live = { state: null, connected: false, abort: null };
+
+      function renderLive() {
+        const box = $("live");
+        const bottom = atBottom();
+        let html = "";
+        const st = live.state?.state;
+        if (st === "busy" || st === "starting") {
+          html += `<div class="working"><i></i>${st === "starting" ? "Starting…" : "Working…"}</div>`;
+        } else if (st === "waiting") {
+          html += `<div class="working waiting"><i></i>Needs answer</div>`;
+        }
+        if (box.innerHTML !== html) {
+          box.innerHTML = html;
+          if (bottom) stickToBottom();
+        }
+      }
+
+      /** Follow the session's event stream; reconnects while it is the open one. */
+      async function watchEvents(key) {
+        live.abort?.abort();
+        const ctl = new AbortController();
+        live.abort = ctl;
+        live.connected = false;
+        try {
+          const r = await api(`/api/session/events?session=${encodeURIComponent(key)}`, { signal: ctl.signal });
+          if (!r.ok || !r.body) throw new Error(`status ${r.status}`);
+          live.connected = true;
+          const reader = r.body.getReader();
+          const dec = new TextDecoder();
+          let buf = "";
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let i;
+            while ((i = buf.indexOf("\n\n")) >= 0) {
+              const chunk = buf.slice(0, i);
+              buf = buf.slice(i + 2);
+              const data = chunk.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("");
+              if (data && key === current) onEvent(JSON.parse(data));
+            }
+          }
+        } catch (e) {
+          if (ctl.signal.aborted) return;
+          console.warn("events:", e);
+        } finally {
+          if (live.abort === ctl) live.connected = false;
+        }
+        if (ctl.signal.aborted || key !== current) return;
+        setTimeout(() => {
+          if (key === current && live.abort === ctl) watchEvents(key);
+        }, 3000);
+      }
+
+      function onEvent(ev) {
+        if (ev.type === "output") {
+          poll();
+          return;
+        }
+        if (ev.type === "state") {
+          const was = live.state?.state;
+          // A turn began or ended, a session came up or went: read what
+          // changed first, so what the agent took in shows above its Working.
+          if (was !== ev.state) {
+            poll().finally(() => {
+              live.state = ev;
+              renderLive();
+            });
+            const s = sessions.find((x) => x.key === current);
+            if (s && s.alive !== (ev.state !== "off")) refresh();
+          } else {
+            live.state = ev;
+            renderLive();
+          }
+        }
+      }
+
+      // ---- Live refresh -----------------------------------------------------
+
+      let polling = false;
+
+      /** Re-read the newest page and the pending requests of the open session. */
+      async function poll() {
+        const key = current;
+        if (!key || polling) return;
+        polling = true;
+        try {
+          const q = new URLSearchParams({ session: key, limit: "80" });
+          const [page] = await Promise.all([
+            api(`/api/session/history?${q}`).then((r) => (r.ok ? r.json() : null)),
+            loadRequests(),
+          ]);
+          if (page && key === current && chat.key === key && !chat.loading && chat.sig !== null) onNewest(page);
+        } catch (e) {
+          console.warn("poll:", e);
+        } finally {
+          polling = false;
+        }
+      }
 
       async function refresh() {
         const r = await api("/api/sessions");
@@ -1127,21 +1629,25 @@
         defaultWorkspace = data.defaultWorkspace || defaultWorkspace;
         render(sessions);
         renderActions(); // a session may have come up or gone away since last poll
-        // Same reason: one stopped from a terminal, or that died, has to grey the
-        // composer here too — not only when it was this view that stopped it.
-        const open = sessions.find((s) => s.key === current);
-        if (open) setOffline(!open.alive);
+        renderWho();
       }
 
       // Poll only while the page is on screen: a tab left in the background has
-      // nobody looking at the list. Coming back refreshes at once, so nothing
-      // shown is up to five seconds stale on return.
+      // nobody looking at it. Coming back refreshes at once.
       refresh();
       setInterval(() => {
         if (!document.hidden) refresh();
-      }, 5000);
+      }, 10000);
+      // The event stream says when to re-read; this is the fallback while it is down.
+      setInterval(() => {
+        if (document.hidden || !current || live.connected) return;
+        if (sessions.find((s) => s.key === current)?.alive) poll();
+      }, 3000);
+
       document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) refresh();
+        if (document.hidden) return;
+        refresh();
+        poll();
       });
     </script>
   </body>

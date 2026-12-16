@@ -1,4 +1,6 @@
 import type { Channel } from "../channels/types.js";
+import { formatRequest } from "../session/requests.js";
+import type { AgentRequest, RequestAnswer } from "../agent/types.js";
 import { MessageRouter } from "../dispatcher/router.js";
 import type { CorkConfig } from "../config/schema.js";
 import { ensureDirs } from "../config/loader.js";
@@ -6,7 +8,6 @@ import { UdsServer, type ReplyMessage, type CommandMessage } from "./uds-server.
 import { CommandSpool, writeCommandResult, type SpoolCommand } from "./command-spool.js";
 import { writeSkills } from "../skills/index.js";
 import { paths } from "../config/paths.js";
-import { ensureCorkTmuxServer } from "../session/tmux.js";
 import { WebServer } from "../web/server.js";
 import { getLogger } from "../logger.js";
 
@@ -22,6 +23,8 @@ export class CorkDaemon {
   private webServer: WebServer | null = null;
   private commandSpool: CommandSpool | null = null;
   private running = false;
+  /** Request cards still showing controls, by request id. */
+  private requestCards = new Map<string, { channel: Channel; messageId: string; request: AgentRequest }>();
 
   constructor(
     private config: CorkConfig,
@@ -41,17 +44,14 @@ export class CorkDaemon {
     ensureDirs();
     logger.info("starting cork daemon");
 
-    // Before anything can launch a pane — an inbound message or an autopilot
+    // Before anything can start an agent — an inbound message or an autopilot
     // resume — so every session is told who the bot is when it starts. Looked
     // up at launch time, which also covers an identity resolved late.
     this.router.sessionManager.identify = (channel) =>
       this.findChannel({ channel })?.botIdentity?.();
 
-    // Refresh ~/.cork/mcp-config.json so it always points at the channel
-    // MCP shipped with the currently running cork install.
-    this.router.sessionManager.writeMcpConfig();
-
-    // Refresh ~/.cork/claude-settings.json (Stop hook) likewise.
+    // Refresh ~/.cork/claude-settings.json (PreCompact hook) so it points at
+    // the hooks shipped with the running cork install.
     this.router.sessionManager.writeClaudeSettings();
 
     // Refresh cork's injected skills so the on-disk copies match this cork
@@ -59,16 +59,9 @@ export class CorkDaemon {
     // is passed in here. Never throws.
     writeSkills();
 
-    // Bring up cork's dedicated tmux server before any session spawns, so its
-    // process line stays clean (forked by start-server, not by a session).
-    ensureCorkTmuxServer();
-
     // Start UDS server
     await this.udsServer.start();
     logger.info("UDS server started");
-
-    // Wire UDS server to session manager
-    this.router.sessionManager.setUdsServer(this.udsServer);
 
     // Handle replies from Claude via UDS → forward to Lark
     this.udsServer.on("reply", (msg: ReplyMessage) => {
@@ -109,6 +102,28 @@ export class CorkDaemon {
       }
     );
 
+    // The agent is waiting on a person: a permission, a question. Posted as
+    // text and answered with `/pick`; a channel that can render buttons would
+    // build the same RequestAnswer from them (SessionManager.answerRequest).
+    this.router.sessionManager.on("request", (sessionKey: string, request: AgentRequest) => {
+      this.postRequest(sessionKey, request);
+    });
+    // Keep a request's card honest once it is settled, however that happened:
+    // answered here, from the web, with `/pick`, or withdrawn by the agent.
+    this.router.sessionManager.on(
+      "requestAnswered",
+      (_key: string, request: AgentRequest, answer: RequestAnswer) => {
+        this.settleCard(request, "cancel" in answer ? "⏹ Cancelled" : "✅ Answered", answer);
+      }
+    );
+    this.router.sessionManager.on("requestResolved", (_key: string, id: string) => {
+      // After any requestAnswered for the same id, which says more.
+      setImmediate(() => {
+        const card = this.requestCards.get(id);
+        if (card) this.settleCard(card.request, "⏹ No longer waiting");
+      });
+    });
+
     // Start channels (Lark WebSocket, etc.)
     for (const channel of this.channels) {
       logger.info("starting channel", { channel: channel.name });
@@ -137,13 +152,13 @@ export class CorkDaemon {
     logger.info("cork daemon started");
 
     // Last: pick up any session that was mid-long-task when cork stopped. It
-    // spawns panes, so everything those panes talk to has to be up first.
+    // starts agents, so everything they talk to has to be up first.
     const resumed = this.router.sessionManager.resumeAutopilots();
     if (resumed.length > 0) {
       logger.info("resumed autopilot runs", { count: resumed.length });
     }
 
-    this.router.sessionManager.wakeInterrupted();
+    void this.router.sessionManager.wakeInterrupted();
     this.router.sessionManager.restoreLocalSessions();
     this.router.sessionManager.startIdleStop();
   }
@@ -183,9 +198,6 @@ export class CorkDaemon {
         break;
       case "send_message":
         this.handleSendMessage(command.args);
-        break;
-      case "clear_acks":
-        this.handleClearAcks(command.args);
         break;
       case "link_chat":
       case "unlink_chat":
@@ -375,29 +387,6 @@ export class CorkDaemon {
   }
 
   /**
-   * Take the acks off after a turn that said nothing.
-   *
-   * Sent by the Stop hook, which runs at the turn boundary the daemon cannot
-   * see: the socket carries replies, so a turn that produces none is
-   * indistinguishable from one still in progress. Without this the ack would
-   * stay on a message nobody is working on until the next reply happened to
-   * clear it — or forever, if the conversation ended there.
-   */
-  private handleClearAcks(args: Record<string, unknown>): void {
-    const sessionKey =
-      typeof args.sessionKey === "string" ? args.sessionKey : undefined;
-    if (!sessionKey) {
-      logger.warn("clear_acks missing sessionKey", { args });
-      return;
-    }
-    const session = this.router.sessionManager.getSessionByKey(sessionKey);
-    if (!session) return;
-    const channel = this.findChannel(session.meta);
-    if (!channel) return;
-    this.clearAcks(sessionKey, session.meta.chatId, channel);
-  }
-
-  /**
    * Take the acks a session is holding off the messages that carry them.
    * Best-effort: a reaction that cannot be removed is already gone from the
    * queue, so a failure costs one stale emoji, never a retry loop.
@@ -439,6 +428,9 @@ export class CorkDaemon {
       return;
     }
 
+    // Any reply, an empty one included, answers what the turn owed the chat.
+    this.router.sessionManager.noteReply(sessionKey);
+
     const ownChat = session.meta.chatId;
     const content = msg.content;
 
@@ -477,9 +469,7 @@ export class CorkDaemon {
     const slackRoot = !ownedThread && quote && channel.name === "slack"
       ? this.router.sessionManager.inboundThreadRoot(sessionKey, chatId, quote)
       : undefined;
-    const replyOpts = ownedThread ?? (quote
-      ? { replyToMessageId: slackRoot ?? quote, replyInThread: !!slackRoot }
-      : undefined);
+    const replyOpts = this.replyTarget(chatId === ownChat ? session : undefined, quote, slackRoot);
 
     logger.info("forwarding reply", {
       sessionKey,
@@ -564,13 +554,45 @@ export class CorkDaemon {
 
   /** A notice from cork about this session, posted as-is. */
   private handleSessionNotice(sessionKey: string, text: string, endsTurn = false): void {
-    this.postToSessionChat(sessionKey, text);
+    if (text) this.postToSessionChat(sessionKey, text);
     if (!endsTurn) return;
-    // A turn that ended on an error sends no reply and runs no Stop hook, so
-    // nothing else would ever take its acks off.
+    // A turn that ended without a reply: nothing else would take its acks off.
     const session = this.router.sessionManager.getSessionByKey(sessionKey);
     const channel = session && this.findChannel(session.meta);
     if (session && channel) this.clearAcks(sessionKey, session.meta.chatId, channel);
+  }
+
+  /**
+   * Show a request where owner notices go: as the channel's own controls when
+   * it has them (a Lark card), else as text answered with `/pick`.
+   */
+  private postRequest(sessionKey: string, request: AgentRequest): void {
+    const session = this.router.sessionManager.getSessionByKey(sessionKey);
+    if (!session) return;
+    const channel = this.findChannel(session.meta);
+    if (!channel?.sendRequest || !this.router.sessionManager.announcesToOwner(session.meta)) {
+      this.postToSessionChat(sessionKey, formatRequest(request));
+      return;
+    }
+    const send = channel.sendRequest.bind(channel);
+    send(session.meta.chatId, sessionKey, request, this.threadReplyOpts(session))
+      .then((messageId) => {
+        if (messageId) this.requestCards.set(request.id, { channel, messageId, request });
+      })
+      .catch((err) => {
+        logger.warn("request card not sent, posting text instead", { err: (err as Error).message });
+        this.postToSessionChat(sessionKey, formatRequest(request));
+      });
+  }
+
+  /** Replace a request's card with its outcome, once. */
+  private settleCard(request: AgentRequest, note: string, answer?: RequestAnswer): void {
+    const card = this.requestCards.get(request.id);
+    if (!card) return;
+    this.requestCards.delete(request.id);
+    card.channel
+      .settleRequest?.(card.messageId, request, note, answer)
+      .catch((err) => logger.warn("request card not updated", { err: (err as Error).message }));
   }
 
   private postToSessionChat(sessionKey: string, text: string): void {
@@ -590,6 +612,23 @@ export class CorkDaemon {
       .catch((err) => {
         logger.error("failed to send session message", { err });
       });
+  }
+
+  /**
+   * Where a reply goes. A thread session's own chat gets it in the thread,
+   * and a quote the model asked for is dropped there: a thread shows no quote,
+   * so honouring it could only move the reply to another thread. Elsewhere the
+   * quote stands — inside the thread it came from when `threadRoot` (Slack's
+   * remembered root) is given.
+   */
+  private replyTarget(
+    ownSession: Parameters<CorkDaemon["threadReplyOpts"]>[0] | undefined,
+    quote?: string,
+    threadRoot?: string
+  ): { replyToMessageId: string; replyInThread: boolean } | undefined {
+    const thread = ownSession ? this.threadReplyOpts(ownSession) : undefined;
+    if (thread) return thread;
+    return quote ? { replyToMessageId: threadRoot ?? quote, replyInThread: !!threadRoot } : undefined;
   }
 
   /**

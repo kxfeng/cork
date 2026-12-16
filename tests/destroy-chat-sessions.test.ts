@@ -11,8 +11,7 @@ import path from "node:path";
  * - thread sessions are separate sessions and would be orphaned if only the
  *   chat's own one were removed;
  * - a session the daemon has not touched since restart is absent from memory but
- *   still has a record on disk — and possibly a live tmux pane, since the tmux
- *   server outlives the daemon;
+ *   still has a record on disk, which would otherwise resurrect the dead chat;
  * - matching must not catch a *different* chat whose id merely starts the same
  *   way. That one destroys a live, healthy session. Session ids used to be
  *   `<channel>_<chatId>[_<threadId>]` and membership was a prefix test, which is
@@ -31,13 +30,13 @@ async function makeManager() {
     claude: { permissionMode: "default", extraArgs: [] },
     channels: {},
   } as never) as any;
-  // Never spawn a real pane: prepareSession would otherwise shell out to tmux,
-  // fail, and emit an "error" nobody is listening for.
+  // Never start a real agent: prepareSession would otherwise try to launch
+  // one, fail, and emit an "error" nobody is listening for.
   vi.spyOn(mgr, "startSession").mockImplementation(() => {});
-  // Assert on which panes were killed, again without touching tmux.
+  // Assert on which agents were stopped, again without a real one.
   const killed: string[] = [];
-  vi.spyOn(mgr, "killTmux").mockImplementation((k: unknown) => {
-    killed.push(k as string);
+  vi.spyOn(mgr, "stopAgent").mockImplementation(async (s: any) => {
+    killed.push(s.key);
   });
   return { mgr, killed };
 }
@@ -90,7 +89,7 @@ afterEach(() => {
 });
 
 describe("destroyChatSessions", () => {
-  it("removes the chat's session from memory and disk, and kills its pane", async () => {
+  it("removes the chat's session from memory and disk, and stops its agent", async () => {
     const { mgr, killed } = await makeManager();
     mgr.prepareSession({ channel: "lark", chatId: "oc_x" });
     const id = idOf(mgr, "oc_x");
@@ -121,7 +120,7 @@ describe("destroyChatSessions", () => {
 
   it("takes thread sessions down with the chat", async () => {
     // Each thread is its own session. Removing only the chat's own one would
-    // leave a Claude process per thread running for a chat that no longer
+    // leave an agent per thread running for a chat that no longer
     // exists.
     const { mgr } = await makeManager();
     mgr.prepareSession({ channel: "lark", chatId: "oc_x" });
@@ -138,8 +137,8 @@ describe("destroyChatSessions", () => {
   });
 
   it("cleans up a cold session that exists only on disk", async () => {
-    // After a daemon restart the map is empty, but the record — and possibly the
-    // pane, since the tmux server outlives the daemon — is still there.
+    // After a daemon restart the map is empty, but the record is still there.
+    // There is no agent to stop: agents do not outlive the daemon.
     const { mgr, killed } = await makeManager();
     writeSessionFile("id-cold", "oc_cold");
     expect(mgr.sessions.has("id-cold")).toBe(false);
@@ -147,7 +146,6 @@ describe("destroyChatSessions", () => {
     const destroyed = mgr.destroyChatSessions("lark", "oc_cold");
 
     expect(destroyed).toEqual(["id-cold"]);
-    expect(killed).toContain("id-cold"); // pane killed, not just the file
     expect(fs.existsSync(sessionFile("id-cold"))).toBe(false);
   });
 

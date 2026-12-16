@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import type { AgentBackend, JudgeAnswer, JudgeRequest } from "../agent/types.js";
 import { getLogger } from "../logger.js";
 
 const logger = getLogger("evaluator");
 
 /**
- * The autopilot evaluator: a separate `claude -p` that decides whether a run's
- * goal has been met, from records only.
+ * The autopilot evaluator: a separate one-shot run of the session's own agent
+ * (AgentBackend.judgeCommand — `claude -p`, `codex exec`) that decides
+ * whether a run's goal has been met, from records only.
  *
  * It reads and greps; it runs nothing. What it has in front of it is GOAL.md,
  * the EVIDENCE.md the worker left as a map of where to look, the workspace,
@@ -33,9 +35,9 @@ export interface Verdict {
   reason: string;
   /** Wall time of the evaluator process, ms. */
   durationMs: number;
-  /** As reported by claude, when it was. */
+  /** As reported by the agent, when it was. */
   costUsd?: number;
-  /** The evaluator's own claude session id, so a verdict can be replayed with `claude -r`. */
+  /** The evaluator's own session id, when the agent keeps one, so a verdict can be replayed. */
   sessionId?: string;
 }
 
@@ -44,11 +46,11 @@ export interface EvaluatorInputs {
   workspace: string;
   /** The session's cork directory, holding GOAL.md and EVIDENCE.md. */
   sessionDir: string;
-  /** The worker's transcript JSONL. */
+  /** The worker's transcript JSONL; empty when the agent keeps none cork can find. */
   transcript: string;
-  /** Which model judges. */
-  model: string;
-  /** PATH to find `claude` on. */
+  /** Which model judges; absent means the agent's own default for a judge. */
+  model?: string;
+  /** PATH to find the agent's CLI on. */
   PATH: string;
   /** When this run started, ISO — rows before it belong to earlier work. */
   runStartedAt?: string;
@@ -65,21 +67,7 @@ export interface EvaluatorInputs {
  */
 export const EVALUATOR_TIMEOUT_MS = 30 * 60_000;
 
-/** The tools the evaluator may use: look, never act. */
-const ALLOWED_TOOLS = ["Read", "Grep", "Glob"];
-const DISALLOWED_TOOLS = [
-  "Bash",
-  "Edit",
-  "Write",
-  "MultiEdit",
-  "NotebookEdit",
-  "WebFetch",
-  "WebSearch",
-  "Agent",
-  "Task",
-];
-
-const OUTPUT_SCHEMA = JSON.stringify({
+const OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
     ok: { type: "boolean" },
@@ -87,7 +75,7 @@ const OUTPUT_SCHEMA = JSON.stringify({
     impossible: { type: "boolean" },
   },
   required: ["ok", "reason", "impossible"],
-});
+};
 
 /**
  * The rules. Fixed by cork, never seen by the worker, so the worker cannot
@@ -118,45 +106,23 @@ export function evaluatorPrompt(inputs: EvaluatorInputs): string {
     `GOAL.md: ${path.join(inputs.sessionDir, "GOAL.md")}`,
     `EVIDENCE.md: ${path.join(inputs.sessionDir, "EVIDENCE.md")} (may be missing; then nothing is evidenced)`,
     `Workspace: ${inputs.workspace}`,
-    `Worker transcript (JSONL, large, grep it): ${inputs.transcript}`,
+    inputs.transcript
+      ? `Worker transcript (JSONL, large, grep it): ${inputs.transcript}`
+      : "Worker transcript: not available; judge from the workspace and EVIDENCE.md alone.",
     ...(inputs.runStartedAt ? [`Run started at: ${inputs.runStartedAt} (ignore rows before this)`] : []),
   ].join("\n");
 }
 
-/** The `claude -p` argument list, exported so a test can check it without a process. */
-export function evaluatorArgs(inputs: EvaluatorInputs): string[] {
-  return [
-    "-p",
-    "--model",
-    inputs.model,
-    "--permission-mode",
-    "default",
-    // The judge's instructions are this prompt and nothing the worker can
-    // write. `--setting-sources user` leaves out project and local settings,
-    // and with them CLAUDE.md discovery in cwd and every --add-dir (measured:
-    // a marker in <workspace>/CLAUDE.md was quoted back without it, not with
-    // it) and any hooks a workspace .claude/settings.json might define.
-    // `--strict-mcp-config` with no --mcp-config starts no MCP server at all,
-    // including one a workspace .mcp.json would add.
-    "--setting-sources",
-    "user",
-    "--strict-mcp-config",
-    "--allowedTools",
-    ...ALLOWED_TOOLS,
-    "--disallowedTools",
-    ...DISALLOWED_TOOLS,
-    "--add-dir",
-    inputs.sessionDir,
-    "--add-dir",
-    path.dirname(inputs.transcript),
-    "--system-prompt",
-    EVALUATOR_SYSTEM_PROMPT,
-    "--output-format",
-    "json",
-    "--json-schema",
-    OUTPUT_SCHEMA,
-    evaluatorPrompt(inputs),
-  ];
+/** What the evaluator asks the session's agent. */
+export function judgeRequest(inputs: EvaluatorInputs): JudgeRequest {
+  return {
+    systemPrompt: EVALUATOR_SYSTEM_PROMPT,
+    prompt: evaluatorPrompt(inputs),
+    cwd: inputs.workspace,
+    readDirs: [inputs.sessionDir, ...(inputs.transcript ? [path.dirname(inputs.transcript)] : [])],
+    schema: OUTPUT_SCHEMA,
+    ...(inputs.model ? { model: inputs.model } : {}),
+  };
 }
 
 /**
@@ -179,66 +145,28 @@ export function evaluatorEnv(PATH: string): NodeJS.ProcessEnv {
 }
 
 /**
- * Read a verdict out of claude's `--output-format json` result.
- *
- * `structured_output` is what `--json-schema` fills in; `result` is the plain
- * text fallback, which may itself be JSON. Anything else is a verdict of "not
- * met" with the parse problem as the reason — an evaluator that cannot be read
- * must not be read as approval.
+ * A verdict from the judge's answer. No answer, or one that does not say
+ * `ok: true`, is "not met" — an evaluator that cannot be read must not be
+ * read as approval.
  */
-export function parseVerdict(stdout: string, durationMs: number): Verdict {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    parsed = undefined;
+export function verdictFrom(a: JudgeAnswer, durationMs: number): Verdict {
+  const meta = {
+    ...(a.costUsd !== undefined ? { costUsd: a.costUsd } : {}),
+    ...(a.sessionId ? { sessionId: a.sessionId } : {}),
+  };
+  if (!a.json) {
+    return { ok: false, impossible: false, reason: `The evaluator ${a.error ?? "gave no answer"}`, durationMs, ...meta };
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {
-      ok: false,
-      impossible: false,
-      reason: `The evaluator's output was not a JSON object: ${firstChars(stdout, 300)}`,
-      durationMs,
-    };
-  }
-  const outer = parsed as Record<string, unknown>;
-  const sessionId = typeof outer.session_id === "string" ? outer.session_id : undefined;
-  let body: unknown = outer.structured_output;
-  if (body === undefined && typeof outer.result === "string") {
-    try {
-      body = JSON.parse(outer.result);
-    } catch {
-      body = undefined;
-    }
-  }
-  const cost = typeof outer.total_cost_usd === "number" ? outer.total_cost_usd : undefined;
-  if (!body || typeof body !== "object") {
-    return {
-      ok: false,
-      impossible: false,
-      reason:
-        `The evaluator returned no verdict (${String(outer.subtype ?? "unknown")}): ` +
-        firstChars(typeof outer.result === "string" ? outer.result : stdout, 300),
-      durationMs,
-      costUsd: cost,
-      sessionId,
-    };
-  }
-  const v = body as { ok?: unknown; impossible?: unknown; reason?: unknown };
+  const v = a.json as { ok?: unknown; impossible?: unknown; reason?: unknown };
   return {
     ok: v.ok === true,
     impossible: v.impossible === true,
     reason: typeof v.reason === "string" ? v.reason : "",
     durationMs,
-    costUsd: cost,
-    sessionId,
+    ...meta,
   };
 }
 
-function firstChars(text: string, n: number): string {
-  const chars = [...text.trim()];
-  return chars.length <= n ? chars.join("") : `${chars.slice(0, n).join("")}…`;
-}
 
 /**
  * Run the evaluator and return its verdict. Never rejects: a process that
@@ -247,7 +175,8 @@ function firstChars(text: string, n: number): string {
  */
 export function runEvaluator(
   inputs: EvaluatorInputs,
-  opts: { timeoutMs?: number; claudeBin?: string } = {}
+  backend: Pick<AgentBackend, "kind" | "judgeCommand">,
+  opts: { timeoutMs?: number } = {}
 ): Promise<Verdict> {
   const started = Date.now();
   const timeoutMs = opts.timeoutMs ?? EVALUATOR_TIMEOUT_MS;
@@ -255,80 +184,61 @@ export function runEvaluator(
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let cleanup = () => {};
+    let timer: NodeJS.Timeout | undefined;
     const finish = (v: Verdict) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cleanup();
       resolve(v);
     };
+    const failed = (reason: string) => finish({ ok: false, impossible: false, reason, durationMs: Date.now() - started });
 
     logger.info("evaluator starting", {
+      agent: backend.kind,
       workspace: inputs.workspace,
       model: inputs.model,
       transcript: inputs.transcript,
     });
-    const child = spawn(opts.claudeBin ?? "claude", evaluatorArgs(inputs), {
+    let cmd;
+    try {
+      cmd = backend.judgeCommand(judgeRequest(inputs));
+    } catch (err) {
+      failed(`The evaluator could not be prepared: ${(err as Error).message}`);
+      return;
+    }
+    cleanup = () => cmd.cleanup();
+    const child = spawn(cmd.bin, cmd.args, {
       cwd: inputs.workspace,
       env: evaluatorEnv(inputs.PATH),
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       child.kill("SIGKILL");
-      finish({
-        ok: false,
-        impossible: false,
-        reason: `The evaluator did not finish within ${Math.round(timeoutMs / 60_000)} minutes and was stopped.`,
-        durationMs: Date.now() - started,
-      });
+      failed(`The evaluator did not finish within ${Math.round(timeoutMs / 60_000)} minutes and was stopped.`);
     }, timeoutMs);
 
-    // Nothing below may throw: these run as event handlers, where an
-    // exception is not a rejected promise but an uncaught one — and the
-    // daemon with every session in it would go with the evaluator's typo.
-    const guarded = (fn: () => void) => {
-      try {
-        fn();
-      } catch (err) {
-        finish({
-          ok: false,
-          impossible: false,
-          reason: `The evaluator's result could not be read: ${(err as Error).message}`,
-          durationMs: Date.now() - started,
-        });
-      }
-    };
     child.stdout.on("data", (c: Buffer) => (stdout += c.toString()));
     child.stderr.on("data", (c: Buffer) => (stderr += c.toString()));
-    child.on("error", (err) =>
-      finish({
-        ok: false,
-        impossible: false,
-        reason: `The evaluator could not be started: ${err.message}`,
-        durationMs: Date.now() - started,
-      })
-    );
-    child.on("close", (code) =>
-      guarded(() => {
-        const durationMs = Date.now() - started;
-        if (code !== 0 && !stdout.trim()) {
-          finish({
-            ok: false,
-            impossible: false,
-            reason: `The evaluator exited with code ${code}: ${firstChars(stderr, 300)}`,
-            durationMs,
-          });
-          return;
-        }
-        const verdict = parseVerdict(stdout, durationMs);
+    child.on("error", (err) => failed(`The evaluator could not be started: ${err.message}`));
+    // Nothing here may throw: an exception in an event handler is not a
+    // rejected promise but an uncaught one, and the daemon would go with it.
+    child.on("close", (code) => {
+      try {
+        const verdict = verdictFrom(cmd.answer({ stdout, stderr, code }), Date.now() - started);
         logger.info("evaluator finished", {
+          agent: backend.kind,
           ok: verdict.ok,
           impossible: verdict.impossible,
-          durationMs,
+          durationMs: verdict.durationMs,
           costUsd: verdict.costUsd,
           sessionId: verdict.sessionId,
         });
         finish(verdict);
-      })
-    );
+      } catch (err) {
+        failed(`The evaluator's result could not be read: ${(err as Error).message}`);
+      }
+    });
   });
 }

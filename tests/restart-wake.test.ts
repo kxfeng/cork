@@ -4,19 +4,11 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * A restart kills every pane. Sessions that were in the middle of something are
- * brought back and asked whether they have work to pick up: the ones `cork
- * restart` found busy just before, and any whose last user/assistant row is
+ * A restart stops every agent. Sessions that were in the middle of something
+ * are brought back and asked whether they have work to pick up: the ones the
+ * daemon found busy as it shut down, and any whose last user/assistant row is
  * under a minute old when the daemon comes up.
  */
-
-const { tmux } = vi.hoisted(() => ({ tmux: { panes: new Set<string>() } }));
-vi.mock("node:child_process", () => ({
-  execSync: (cmd: string) => {
-    if (cmd.includes("list-sessions")) return [...tmux.panes].join("\n");
-    return "";
-  },
-}));
 
 let dir: string;
 let home: string;
@@ -25,7 +17,7 @@ const realHome = process.env.HOME;
 
 function session(
   key: string,
-  opts: { status?: string | null; writtenAgo: number; channel?: string; autopilot?: boolean }
+  opts: { writtenAgo: number; channel?: string; autopilot?: boolean }
 ): void {
   const sid = `sid-${key}`;
   fs.mkdirSync(path.join(dir, "sessions", key), { recursive: true });
@@ -50,14 +42,6 @@ function session(
       JSON.stringify({ state: "running" })
     );
   }
-  if (opts.status !== null) {
-    const reg = path.join(home, ".claude", "sessions");
-    fs.mkdirSync(reg, { recursive: true });
-    fs.writeFileSync(
-      path.join(reg, `${key}.json`),
-      JSON.stringify({ sessionId: sid, status: opts.status ?? "idle" })
-    );
-  }
   const slug = fs.realpathSync(ws).replace(/[^a-zA-Z0-9]/g, "-");
   const tdir = path.join(home, ".claude", "projects", slug);
   fs.mkdirSync(tdir, { recursive: true });
@@ -78,7 +62,6 @@ function session(
       .map((r) => JSON.stringify(r))
       .join("\n") + "\n"
   );
-  tmux.panes.add(`cork_${key}`);
 }
 
 async function load() {
@@ -88,11 +71,14 @@ async function load() {
 
 async function manager() {
   const mod = await load();
-  const mgr = new mod.SessionManager({
+  const { fakeManager } = await import("./helpers/fake-agent.js");
+  const { mgr: m, backend } = fakeManager({
     defaultWorkspace: ws,
     claude: { permissionMode: "default", extraArgs: [] },
-    channels: {},
-  } as never) as any;
+  } as never);
+  const mgr = m as any;
+  // Never read PATH from a login shell.
+  vi.spyOn(mgr, "panePath").mockReturnValue(process.env.PATH ?? "");
   const sent: Array<{ key: string; chatId: string; text: string; senderId: string; origin: string }> = [];
   vi.spyOn(mgr, "ensureConnected").mockResolvedValue(true);
   vi.spyOn(mgr, "dispatchSystemMessage").mockImplementation(
@@ -101,7 +87,7 @@ async function manager() {
       return true;
     }
   );
-  return { mod, mgr, sent };
+  return { mod, mgr, sent, backend };
 }
 
 const wakeFile = () => path.join(dir, "wake-on-start.json");
@@ -114,7 +100,6 @@ beforeEach(() => {
   fs.mkdirSync(ws, { recursive: true });
   process.env.CORK_DIR = dir;
   process.env.HOME = home;
-  tmux.panes.clear();
 });
 
 afterEach(() => {
@@ -124,29 +109,73 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("cork restart", () => {
-  it("records the chat sessions claude says are not idle", async () => {
+describe("stopping the daemon", () => {
+  it("records the chat sessions whose agent is mid-turn or waiting on a person", async () => {
     const H = 3_600_000;
-    session("turn", { status: "busy", writtenAgo: H });
-    session("job", { status: "shell", writtenAgo: H });
-    session("dialog", { status: "waiting", writtenAgo: H });
-    session("quiet", { status: "idle", writtenAgo: H });
-    session("unknown", { status: null, writtenAgo: H });
-    session("local", { status: "busy", writtenAgo: H, channel: "local" });
-    const { recordBusyBeforeRestart } = await load();
-    expect(recordBusyBeforeRestart(1000).sort()).toEqual(["dialog", "job", "turn"]);
-    expect(JSON.parse(fs.readFileSync(wakeFile(), "utf-8"))).toMatchObject({ at: 1000 });
+    for (const k of ["turn", "dialog", "quiet"]) session(k, { writtenAgo: H });
+    session("local", { writtenAgo: H, channel: "local" });
+    const { mgr, backend } = await manager();
+    const { settle } = await import("./helpers/fake-agent.js");
+    for (const k of ["turn", "dialog", "quiet", "local"]) expect(mgr.startSessionByKey(k)).toBe(true);
+    await settle();
+    await backend.sessionFor("turn")!.send("working");
+    backend.sessionFor("dialog")!.ask({ id: "q1", title: "Allow?", detail: "", questions: [] });
+    await backend.sessionFor("local")!.send("working");
+    // "unknown" has a record but no agent in this process: nothing to say it was busy.
+    session("unknown", { writtenAgo: H });
+
+    await mgr.shutdown();
+
+    const rec = JSON.parse(fs.readFileSync(wakeFile(), "utf-8"));
+    expect(rec.keys.sort()).toEqual(["dialog", "turn"]);
+    expect(Date.now() - rec.at).toBeLessThan(5000);
+  });
+
+  it("stamps the record with the time it is given", async () => {
+    const { recordBusy } = await load();
+    recordBusy(["a"], 1000);
+    expect(JSON.parse(fs.readFileSync(wakeFile(), "utf-8"))).toEqual({ at: 1000, keys: ["a"] });
   });
 });
 
 describe("waking after a start", () => {
-  it("wakes what cork restart recorded and what was written in the last minute", async () => {
-    session("job", { status: "shell", writtenAgo: 40 * 60_000 });
+  it("finds a stopped Codex session's log through the agent, for the web view", async () => {
+    const { FakeBackend, fakeManager } = await import("./helpers/fake-agent.js");
+    session("cx", { writtenAgo: 40 * 60_000 });
+    const f = path.join(dir, "sessions", "cx", "session.json");
+    const meta = { ...JSON.parse(fs.readFileSync(f, "utf-8")), agent: "codex" };
+    const codex = new FakeBackend("codex");
+    codex.infos.set("sid-cx", { transcript: "/codex/rollout-sid-cx.jsonl" });
+    const { mgr } = fakeManager({ defaultWorkspace: ws } as never, new FakeBackend("claude"), codex);
+    expect(await mgr.transcriptOf("cx", meta)).toBe("/codex/rollout-sid-cx.jsonl");
+  });
+
+  it("asks the agent itself when a conversation last moved: Codex's thread/read for a Codex session", async () => {
+    const { FakeBackend } = await import("./helpers/fake-agent.js");
+    for (const k of ["cx-fresh", "cx-stale"]) {
+      session(k, { writtenAgo: 40 * 60_000 });
+      const f = path.join(dir, "sessions", k, "session.json");
+      fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf-8")), agent: "codex" }));
+    }
+    const mod = await load();
+    const { fakeManager } = await import("./helpers/fake-agent.js");
+    const codex = new FakeBackend("codex");
+    codex.infos.set("sid-cx-fresh", { lastActivityAt: Date.now() - 20_000 });
+    codex.infos.set("sid-cx-stale", { lastActivityAt: Date.now() - 5 * 60_000 });
+    const { mgr: m } = fakeManager({ defaultWorkspace: ws } as never, new FakeBackend("claude"), codex);
+    const mgr = m as any;
+    vi.spyOn(mgr, "ensureConnected").mockResolvedValue(false);
+    expect(await mgr.wakeInterrupted()).toEqual(["cx-fresh"]);
+    expect(mod.RESTART_RECENT_WRITE_MS).toBe(60_000);
+  });
+
+  it("wakes what the last daemon recorded and what was written in the last minute", async () => {
+    session("job", { writtenAgo: 40 * 60_000 });
     session("fresh", { writtenAgo: 20_000 });
     session("stale", { writtenAgo: 5 * 60_000 });
     const { mod, mgr, sent } = await manager();
-    mod.recordBusyBeforeRestart();
-    expect(mgr.wakeInterrupted().sort()).toEqual(["fresh", "job"]);
+    mod.recordBusy(["job"]);
+    expect((await mgr.wakeInterrupted()).sort()).toEqual(["fresh", "job"]);
     await vi.waitFor(() => expect(sent).toHaveLength(2));
     expect(sent.map((s) => s.senderId)).toEqual(["cork:restart", "cork:restart"]);
     // The message id is built from this, so it says where the message came from.
@@ -162,20 +191,20 @@ describe("waking after a start", () => {
   });
 
   it("ignores a record too old to be this restart's, and uses one only once", async () => {
-    session("job", { status: "shell", writtenAgo: 40 * 60_000 });
+    session("job", { writtenAgo: 40 * 60_000 });
     const { mod, mgr } = await manager();
-    mod.recordBusyBeforeRestart(Date.now() - 3 * 60_000);
-    expect(mgr.wakeInterrupted()).toEqual([]);
-    mod.recordBusyBeforeRestart();
-    expect(mgr.wakeInterrupted()).toEqual(["job"]);
-    expect(mgr.wakeInterrupted()).toEqual([]);
+    mod.recordBusy(["job"], Date.now() - 3 * 60_000);
+    expect((await mgr.wakeInterrupted())).toEqual([]);
+    mod.recordBusy(["job"]);
+    expect((await mgr.wakeInterrupted())).toEqual(["job"]);
+    expect((await mgr.wakeInterrupted())).toEqual([]);
   });
 
   it("leaves autopilot runs and local sessions alone", async () => {
     session("ap", { writtenAgo: 10_000, autopilot: true });
     session("local", { writtenAgo: 10_000, channel: "local" });
     const { mgr, sent } = await manager();
-    expect(mgr.wakeInterrupted()).toEqual([]);
+    expect((await mgr.wakeInterrupted())).toEqual([]);
     expect(sent).toEqual([]);
   });
 
@@ -183,7 +212,7 @@ describe("waking after a start", () => {
     session("fresh", { writtenAgo: 10_000 });
     const { mgr, sent } = await manager();
     mgr.ensureConnected.mockResolvedValue(false);
-    expect(mgr.wakeInterrupted()).toEqual(["fresh"]);
+    expect((await mgr.wakeInterrupted())).toEqual(["fresh"]);
     await new Promise((r) => setTimeout(r, 10));
     expect(sent).toEqual([]);
   });
@@ -197,6 +226,6 @@ describe("waking after a start", () => {
     const file = path.join(home, ".claude", "projects", t, "sid-idle.jsonl");
     expect(Date.now() - fs.statSync(file).mtimeMs).toBeLessThan(5000);
     expect(mod.lastConversationAt(ws, "sid-idle")).toBeLessThan(Date.now() - 8 * 60_000);
-    expect(mgr.wakeInterrupted()).toEqual([]);
+    expect((await mgr.wakeInterrupted())).toEqual([]);
   });
 });

@@ -345,6 +345,37 @@ export async function getChatName(
   return "";
 }
 
+/** Replace an interactive message's card (it must have been sent with update_multi). */
+export async function patchCard(client: lark.Client, messageId: string, card: unknown): Promise<void> {
+  const res = await client.im.message.patch({ path: { message_id: messageId }, data: { content: JSON.stringify(card) } });
+  if (res.code !== 0) throw new Error(`Lark card update failed: ${res.code} ${res.msg}`);
+}
+
+/**
+ * Create a private group with the bot in it and `ownerId` as its owner and only
+ * other member. Returns the new chat's id; throws with what Lark said.
+ */
+export async function createChat(client: lark.Client, name: string, ownerId: string): Promise<string> {
+  let res: { code?: number; msg?: string; data?: { chat_id?: string } };
+  try {
+    res = await client.im.chat.create({
+      params: { user_id_type: "open_id" },
+      data: { name, owner_id: ownerId, user_id_list: [ownerId], chat_mode: "group", chat_type: "private" },
+    });
+  } catch (err) {
+    // The SDK throws on an HTTP error; Lark's own code and message are in the body.
+    const body = (err as { response?: { data?: { code?: number; msg?: string } } }).response?.data;
+    if (!body) throw err;
+    res = body;
+  }
+  const chatId = res.data?.chat_id;
+  if (res.code !== 0 || !chatId) {
+    const hint = res.code === MISSING_SCOPE_CODE ? " (the app needs the im:chat:create scope)" : "";
+    throw new Error(`${(res.msg ?? `code ${res.code}`).split("\n")[0].slice(0, 200)}${hint}`);
+  }
+  return chatId;
+}
+
 /** "p2p" or "group" as Lark reports the chat, or undefined when it cannot be read. */
 export async function getChatMode(
   client: lark.Client,

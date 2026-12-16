@@ -32,6 +32,7 @@ function daemonWith(sent: Array<{ text: string; opts?: SendReplyOptions }>, acks
     sessionManager: {
       getSessionByKey: () => ({ key: "s1", meta: { chatId: "oc_1", channel: "lark" } }),
       takePendingReactions: () => [],
+      noteReply: () => {},
     },
   };
   daemon.findChannel = () => ({

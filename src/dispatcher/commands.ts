@@ -1,6 +1,5 @@
-import type { Channel, IncomingMessage } from "../channels/types.js";
+import type { Channel, CreatedChat, IncomingMessage } from "../channels/types.js";
 import type { SessionManager } from "../session/manager.js";
-import { resolveWorkspacePath } from "../config/loader.js";
 import { collectStatus, formatStatusMarkdown } from "../session/status.js";
 import { findScriptCommand, runScriptCommand } from "./script-commands.js";
 import {
@@ -15,17 +14,12 @@ import {
   headline,
 } from "../session/autopilot.js";
 import { sessionDir } from "../session/store.js";
-import { formatDuration } from "../session/transcript-watcher.js";
-import { formatPickerRows, type PickerRow } from "../session/model-picker.js";
-import { formatTokens, type CompactOutcome } from "../session/transcript.js";
+import { formatDuration } from "../session/watcher.js";
+import { formatTokens } from "../session/transcript.js";
+import { parsePick, describeAnswer } from "../session/requests.js";
+import { isAgentKind, shownModels, type AgentKind, type ModelInfo } from "../agent/types.js";
 import { readableTime } from "../time.js";
 import { getLogger } from "../logger.js";
-import { captureScreen, renderScreen } from "../session/screen.js";
-import fs from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { stripVTControlCharacters } from "node:util";
 
 const logger = getLogger("commands");
 
@@ -42,11 +36,33 @@ function commandReplyTarget(message: IncomingMessage) {
     : undefined;
 }
 
-function sendCmdReply(
+/**
+ * A used card's last line: whether the command worked, nothing more. A
+ * failure keeps its reason, since there is nothing else to go on.
+ */
+export function outcomeLine(reply: string): string {
+  const failed = reply
+    .split("\n")
+    .filter((l) => /^(⚠️|❌)/.test(l))
+    .map((l) => l.replace(/^(⚠️|❌)\s*/, ""));
+  return failed.length ? `❌ ${failed.join("; ")}` : "✅ Done";
+}
+
+async function sendCmdReply(
   channel: Channel,
   message: IncomingMessage,
   content: string
 ): Promise<unknown> {
+  // A command chosen on a menu answers in the menu's place, once.
+  const menu = message.menu;
+  if (menu && channel.settleMenu) {
+    message.menu = undefined;
+    try {
+      return await channel.settleMenu(menu.messageId, menu.title, outcomeLine(content), { command: menu.command, values: menu.values });
+    } catch (err) {
+      logger.warn("menu not settled, replying instead", { err: (err as Error).message });
+    }
+  }
   return channel.sendReply(message.chatId, content, commandReplyTarget(message));
 }
 
@@ -67,20 +83,16 @@ export async function handleCommand(
     return handleStatus(channel, message, sessionManager);
   }
 
-  if (/^\/screen(?:\s|$)/.test(text)) {
-    if ((message.channel !== "lark" && message.channel !== "slack") ||
-        channel.name !== message.channel || message.fromOwner !== true) {
-      return { handled: false };
-    }
-    return handleScreen(channel, message, sessionManager, text);
-  }
-
   if (text === "/new" || text.startsWith("/new ")) {
-    return handleNew(channel, message, sessionManager, text);
-  }
-
-  if (text === "/workspace") {
-    return handleWorkspace(channel, message, sessionManager);
+    // How a task's group is made is the owner's to replace: a script at
+    // ~/.cork/commands/new runs instead, under the usual script contract.
+    if (findScriptCommand("new")) return handleScript(channel, message, sessionManager, text);
+    // `/new [<agent>] <title>`: the agent word is optional.
+    const rest = text.slice("/new".length).trim();
+    const first = rest.split(/\s+/, 1)[0].toLowerCase();
+    const pick = isAgentKind(first) ? first : undefined;
+    const title = pick ? rest.slice(first.length).trim() : rest;
+    return handleNewChat(channel, message, sessionManager, pick ?? sessionManager.defaultAgent(), title);
   }
 
   if (text === "/mention-off") {
@@ -99,8 +111,8 @@ export async function handleCommand(
     return handleModel(channel, message, sessionManager, text.slice(6).trim());
   }
 
-  if (text === "/compact" || text.startsWith("/compact ")) {
-    return handleCompact(channel, message, sessionManager, text.slice(8).trim());
+  if (text === "/compact") {
+    return handleCompact(channel, message, sessionManager);
   }
 
   if (text === "/exit") {
@@ -171,6 +183,7 @@ async function handleAllow(
   );
 }
 
+
 /**
  * Answer `/name …` from ~/.cork/commands/name when such an executable exists.
  * Anything else falls through to claude, unchanged.
@@ -230,7 +243,9 @@ async function handleStatus(
   let reply = `📊 **Session Status**\n`;
 
   if (session) {
-    reply += formatStatusMarkdown(await collectStatus(session.key, session.meta));
+    reply += formatStatusMarkdown(
+      collectStatus(session.key, session.meta, (await sessionManager.conversationInfo(session.key, session.meta)).usage)
+    );
   } else {
     reply += `No session yet (send a message to start one)`;
   }
@@ -239,109 +254,66 @@ async function handleStatus(
   return { handled: true };
 }
 
-async function handleScreen(
+/** What the owner sees first in a group made by /new. */
+const NEW_CHAT_GREETING = "How can I help you today?";
+
+/**
+ * `/new [claude|codex] <title>`: a new group for one task, on the default
+ * agent or the one named. The channel creates it with the sender in it; they
+ * are greeted there, and its session is warmed and answers without an
+ * @mention. This chat gets one line with a link to it.
+ */
+async function handleNewChat(
   channel: Channel,
   message: IncomingMessage,
   sessionManager: SessionManager,
-  text: string
+  agent: AgentKind,
+  title: string
 ): Promise<CommandResult> {
-  const session = sessionManager.getSession(message.channel, message.chatId, message.threadId);
-  let reply: string | undefined;
-  let dir: string | undefined;
-  try {
-    const textOnly = /^\/screen\s+--text$/.test(text);
-    if (text !== "/screen" && !textOnly) {
-      const command = message.channel === "slack" ? "!screen" : "/screen";
-      reply = `Usage: \`${command} [--text]\` (shows only this session's pane)`;
-    } else {
-      const screen = session && await captureScreen(session.key);
-      if (!screen) {
-        reply = "ℹ️ No running pane in this session";
-      } else if (textOnly) {
-        const pane = stripVTControlCharacters(screen.text).trimEnd().slice(-6800).replace(/```/g, "`\u200b``");
-        reply = pane.trim() ? `\`\`\`\n${pane}\n\`\`\`` : "The Claude terminal is empty.";
-      } else if (channel.sendImage) {
-        const png = await renderScreen(screen);
-        dir = await mkdtemp(path.join(os.tmpdir(), "cork-screen-"));
-        const file = path.join(dir, "screen.png");
-        await writeFile(file, png, { mode: 0o600 });
-        await channel.sendImage(message.chatId, file, commandReplyTarget(message));
-      } else {
-        reply = "⚠️ This channel cannot send screenshots";
-      }
-    }
-  } catch {
-    // A capture error can carry stdout; never log the exception or the image.
-    logger.warn("screen capture or delivery failed");
-    reply = "⚠️ Could not capture or send the terminal screenshot";
-  } finally {
-    if (dir) {
-      await rm(dir, { recursive: true, force: true }).catch(() => {
-        logger.warn("could not remove temporary screenshot");
-      });
-    }
-  }
-  if (reply) {
-    await sendCmdReply(channel, message, reply).catch(() => {
-      logger.warn("could not send screen command reply");
-    });
-  }
-  return { handled: true };
-}
-
-async function handleNew(
-  channel: Channel,
-  message: IncomingMessage,
-  sessionManager: SessionManager,
-  text: string
-): Promise<CommandResult> {
-  const pathArg = text.slice("/new".length).trim();
-
-  // Validate path
-  if (pathArg && pathArg.includes("..")) {
-    await sendCmdReply(channel, message, "❌ Invalid path: '..' not allowed");
+  if (!title) {
+    await sendCmdReply(channel, message, "Usage: `/new [claude|codex] <title>`");
     return { handled: true };
   }
-
-  const workspace = pathArg ? resolveWorkspacePath(pathArg) : undefined;
-
-  if (workspace) {
-    fs.mkdirSync(workspace, { recursive: true });
+  if (!channel.createChat) {
+    await sendCmdReply(channel, message, "ℹ️ /new is not supported on this channel");
+    return { handled: true };
   }
-
-  const meta = sessionManager.createNewSession(
-    message.channel,
-    message.chatId,
-    message.threadId,
-    workspace
-  );
-
-  let reply = `✅ New session created\n`;
-  reply += `Workspace: \`${meta.workspace}\`\n`;
-  reply += `Session: \`${meta.sessionId}\``;
-
-  await sendCmdReply(channel, message, reply);
+  let chat: CreatedChat;
+  try {
+    chat = await channel.createChat(title, message.senderId);
+  } catch (err) {
+    logger.warn("could not create a chat", { err: (err as Error).message });
+    await sendCmdReply(channel, message, `❌ Could not create the group: ${(err as Error).message}`);
+    return { handled: true };
+  }
+  logger.info("created a chat", { chatId: chat.chatId, agent });
+  sessionManager.prepareSession({
+    channel: message.channel,
+    chatId: chat.chatId,
+    chatName: chat.chatName,
+    mentionRequired: false,
+    ownerNotices: true,
+    agent,
+  });
+  await channel
+    .sendReply(chat.chatId, NEW_CHAT_GREETING, { atUserIds: [message.senderId] })
+    .catch((err) => logger.warn("greeting not sent", { chatId: chat.chatId, err: (err as Error).message }));
+  await sendCmdReply(channel, message, `✅ Created ${chat.link} · ${agent}`);
   return { handled: true };
 }
 
-async function handleWorkspace(
-  channel: Channel,
-  message: IncomingMessage,
-  sessionManager: SessionManager
-): Promise<CommandResult> {
+/** The session of the chat a command was sent in, or a reply saying there is none. */
+async function sessionFor(channel: Channel, message: IncomingMessage, sessionManager: SessionManager) {
   const session = sessionManager.getSession(message.channel, message.chatId, message.threadId);
-  const workspace = session?.meta.workspace || "(no session)";
-  await sendCmdReply(channel, message, `📂 Current workspace: \`${workspace}\``);
-  return { handled: true };
+  if (!session) await sendCmdReply(channel, message, "ℹ️ No session here yet — say something first.");
+  return session;
 }
 
 /**
- * `/pick <n|esc>` — answer the dialog claude is showing.
- *
- * Every dialog is answered the same way, by walking the cursor and pressing
- * Enter, so this works on the ones that number their options and the ones that
- * do not. The numbers here are cork's, in the order the options were drawn and
- * the order they were listed in the message.
+ * `/pick …` — answer what the agent is asking: `/pick 2`, `/pick 1,3`,
+ * `/pick text …`, `/pick esc`; one answer per question, separated by `;`.
+ * The text is only one way to build the answer; anything that can build a
+ * RequestAnswer (a card's buttons, the web view) ends at the same call.
  */
 async function handlePick(
   channel: Channel,
@@ -349,244 +321,208 @@ async function handlePick(
   sessionManager: SessionManager,
   arg: string
 ): Promise<CommandResult> {
-  const session = sessionManager.getSession(
-    message.channel,
-    message.chatId,
-    message.threadId
-  );
-  if (!session) {
-    await sendCmdReply(channel, message, "ℹ️ No session here yet — say something first.");
+  const session = await sessionFor(channel, message, sessionManager);
+  if (!session) return { handled: true };
+
+  const request = sessionManager.currentRequest(session.key);
+  if (!request) {
+    await sendCmdReply(channel, message, "ℹ️ Nothing is waiting for an answer.");
     return { handled: true };
   }
-
-  const dialog = sessionManager.currentDialog(session.key);
-  if (!dialog) {
-    await sendCmdReply(channel, message, "ℹ️ Dialog not on screen");
+  const answer = parsePick(arg, request);
+  if ("error" in answer) {
+    await sendCmdReply(channel, message, `⚠️ Not answered — ${answer.error}`);
     return { handled: true };
   }
-
-  // Nothing is pressed for an argument cork cannot read, so this is a failure
-  // to answer like any other rather than a category of its own.
-  const wantsEsc = /^esc(ape)?$/i.test(arg);
-  if (!arg || (!wantsEsc && !/^\d+$/.test(arg))) {
-    await sendCmdReply(channel, message, "⚠️ Dialog not answered — invalid option");
-    return { handled: true };
-  }
-
-  const target = wantsEsc ? ("esc" as const) : Number(arg) - 1;
-  const r = await sessionManager.answerDialog(session.key, target);
-
-  if (!r.ok) {
-    await sendCmdReply(channel, message, `⚠️ Dialog not answered — ${r.reason}`);
-    return { handled: true };
-  }
-  // "closed" for Esc, the same word the watcher uses when someone closes one
-  // at the terminal: it is the same event, and two names for it read as two
-  // different things having happened.
-  const done = r.title ? ` — ${r.title}` : "";
+  const ok = sessionManager.answerRequest(session.key, request.id, answer);
   await sendCmdReply(
     channel,
     message,
-    wantsEsc ? `✅ Dialog closed${done}` : `✅ Dialog answered — ${r.chosen}`
+    ok ? describeAnswer(request, answer) : "ℹ️ That request is no longer waiting."
   );
   return { handled: true };
 }
 
-/**
- * How to answer any list this command prints.
- *
- * A number first, because it is the one form that cannot be ambiguous: claude
- * names the new Opus `Opus (1M context)` with no version in it and the old one
- * `Opus 5 (1M context)`, so "opus" reaches both and reads like a trap.
- */
-const MODEL_HINT = "`/model <n>` to switch, or `/model <name>`";
+/** Words `/model` reads as an effort rather than a model name. */
+const EFFORT_WORDS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-/** The rows in a block, where a chat will not re-flow the columns. */
-function modelList(rows: PickerRow[]): string {
-  return `\`\`\`\n${formatPickerRows(rows)}\n\`\`\``;
+const MODEL_HINT = "`/model <n|name> [effort]` to switch — `/model 2 high`, or `/model high` for the effort alone";
+
+/** The models as a code block, for a channel without menus. */
+function modelList(models: ModelInfo[]): string {
+  const rows = models.map(
+    (m, i) => `${String(i + 1).padStart(2)}. ${m.current ? "✔" : " "} ${m.label}${m.description ? ` — ${m.description}` : ""}`
+  );
+  return ["```", ...rows, "```"].join("\n");
+}
+
+/** "Effort: high", what the current model takes, or nothing when it has none. */
+function effortLine(model: ModelInfo | undefined, current: string | null): string {
+  if (model?.efforts?.length === 0) return "";
+  const now = current ?? (model?.defaultEffort ? `${model.defaultEffort} (default)` : "default");
+  return `Effort: ${now}${model?.efforts?.length ? ` · takes ${model.efforts.join(", ")}` : ""}`;
 }
 
 /**
- * `/model <name|n>` — put THIS session on another model, and only this one.
- *
- * Typing `/model <name>` into claude itself would also write the machine-wide
- * default, so cork drives the picker instead and presses `s`. See
- * SessionManager.switchModel for the walk and why each step is there.
- *
- * Every answer that is not a switch carries the list: with no argument, and
- * when a name reached no row or several. Cork has no list of its own — what a
- * session is offered depends on entitlements and moves with every release — so
- * it reads claude's picker for it and closes it again. A number off that list
- * is what comes back, which is why the list is never a dead end.
- *
- * The listing is deliberately NOT an interactive pick. Keeping the picker open
- * to take a `/pick` would hold the pane for as long as it takes someone to
- * read the message — minutes or hours — and the session can do nothing while
- * it is up. Worse, `/pick` answers with Enter, and Enter on this picker is
- * "set as default for new sessions", the very thing this command exists to
- * avoid. So the picker is closed immediately and reopened for the answer.
+ * `/model [n|name] [effort]` — list the models, or put THIS session on one
+ * and/or set its reasoning effort.
  */
 async function handleModel(
   channel: Channel,
   message: IncomingMessage,
   sessionManager: SessionManager,
-  requested: string
+  args: string
 ): Promise<CommandResult> {
-  const session = sessionManager.getSession(
-    message.channel,
-    message.chatId,
-    message.threadId
-  );
-  if (!session) {
-    await sendCmdReply(channel, message, "ℹ️ No session here yet — say something first.");
-    return { handled: true };
-  }
+  const session = await sessionFor(channel, message, sessionManager);
+  if (!session) return { handled: true };
 
-  if (!requested) {
-    const list = await sessionManager.listModels(session.key);
-    if (list.ok) {
-      const current = list.rows.find((r) => r.current)?.label;
-      const head = current ? `🧠 On ${current}` : "🧠 On offer in this session";
-      await sendCmdReply(
-        channel,
-        message,
-        `${head}\n\n${modelList(list.rows)}\n${MODEL_HINT}`
-      );
+  const words = args.split(/\s+/).filter(Boolean);
+  const effort = words.length && EFFORT_WORDS.has(words[words.length - 1].toLowerCase())
+    ? words.pop()!.toLowerCase()
+    : undefined;
+  const requested = words.join(" ");
+
+  if (!requested && !effort) return showModels(channel, message, sessionManager, session.key);
+
+  const lines: string[] = [];
+  if (requested) {
+    const r = await sessionManager.switchModel(session.key, requested);
+    if (!r.ok) {
+      let reply = `⚠️ Model not switched — ${r.reason}`;
+      if (r.models?.length) reply += `\n${modelList(r.models)}\n${MODEL_HINT}`;
+      await sendCmdReply(channel, message, reply);
       return { handled: true };
     }
-    // The picker would not open. The session still knows what it is on, and
-    // saying that beats saying nothing.
-    const current = sessionManager.currentModel(session.key);
-    let reply = current
-      ? `🧠 This session is on ${current} — could not read the list (${list.reason})`
-      : `🧠 Could not read the model off the terminal — ${MODEL_HINT}`;
-    if (list.screen) {
-      reply += `\n\nThe picker looked like this:\n\`\`\`\n${dialogExcerpt(list.screen)}\n\`\`\``;
-    }
-    await sendCmdReply(channel, message, reply);
+    lines.push(r.already ? `🧠 Already on ${r.model}` : `🧠 Switched to ${r.model}`);
+  }
+  if (effort) {
+    const e = await sessionManager.setEffort(session.key, effort);
+    lines.push(e.ok ? `⚡ Effort: ${effort}` : `⚠️ Effort not set — ${e.reason}`);
+  }
+  await sendCmdReply(channel, message, lines.join("\n"));
+  return { handled: true };
+}
+
+async function showModels(
+  channel: Channel,
+  message: IncomingMessage,
+  sessionManager: SessionManager,
+  key: string
+): Promise<CommandResult> {
+  const list = await sessionManager.listModels(key);
+  if (!list.ok) {
+    await sendCmdReply(channel, message, `⚠️ Could not list the models — ${list.reason}`);
     return { handled: true };
   }
-
-  const r = await sessionManager.switchModel(session.key, requested);
-
-  if (r.ok && r.already) {
-    await sendCmdReply(channel, message, `🧠 Already on ${r.model}`);
-    return { handled: true };
+  const model = list.models.find((m) => m.current);
+  const current = model?.label ?? sessionManager.currentModel(key);
+  const head = current ? `🧠 On ${current}` : "🧠 On offer in this session";
+  // A menu's title stays on the card after the choice: not the old model's name.
+  const menuTitle = "🧠 Model";
+  const effortNow = await sessionManager.currentEffort(key);
+  const models = shownModels(list.models);
+  const effort = effortLine(model, effortNow);
+  if (channel.sendMenu) {
+    // Every level any model takes, in the order the agent gives them.
+    const levels = [...new Set(models.flatMap((m) => m.efforts ?? []))];
+    const initialEffort = effortNow ?? model?.defaultEffort;
+    const sent = await channel
+      .sendMenu(
+        message.chatId,
+        {
+          // The controls say it all: no effort line, no typing hint.
+          title: menuTitle,
+          form: {
+            fields: [
+              {
+                name: "model",
+                label: "Model",
+                // By id, not by number: the list can change before the click.
+                // Shown by the model id it runs.
+                options: models.map((m) => ({ label: m.model ?? m.id, value: m.id })),
+                ...(model ? { initial: model.id } : {}),
+              },
+              ...(levels.length
+                ? [{
+                    name: "effort",
+                    label: "Effort",
+                    options: levels.map((l) => ({ label: l, value: l })),
+                    ...(initialEffort && levels.includes(initialEffort) ? { initial: initialEffort } : {}),
+                  }]
+                : []),
+            ],
+            submit: "Apply",
+            command: "/model {model} {effort}",
+          },
+        },
+        commandReplyTarget(message)
+      )
+      .then(() => true, (err) => {
+        logger.warn("model menu not sent", { err: (err as Error).message });
+        return false;
+      });
+    if (sent) return { handled: true };
   }
-  if (r.ok) {
-    await sendCmdReply(channel, message, `🧠 Switched to ${r.model}`);
-    return { handled: true };
-  }
-
-  let reply = `⚠️ Model not switched — ${r.reason}`;
-  if (r.rows?.length) {
-    reply += `\n\n${modelList(r.rows)}\n${MODEL_HINT}`;
-  }
-  if (r.screen) {
-    reply += `\n\nThe terminal is showing this — it may need you:\n\`\`\`\n${dialogExcerpt(r.screen)}\n\`\`\``;
-  }
-  await sendCmdReply(channel, message, reply);
+  await sendCmdReply(channel, message, [head, modelList(models), effort, MODEL_HINT].filter(Boolean).join("\n"));
   return { handled: true };
 }
 
 /**
- * `/compact [instructions]` — have claude summarise this conversation now.
- *
- * Typed into the pane (see SessionManager.compactSession for why not the
- * channel), then reported twice: once when it is in, and again when claude
- * has finished — which takes seconds for a small context and minutes for a
- * large one. The second report is not awaited here; holding the chat's queue
- * for the length of a summary would hold every other command with it.
- *
- * No dialog has been seen from `/compact` (measured); should one appear, the
- * dialog watcher reports it like any other.
+ * `/compact` — have the agent summarise this conversation now. Reported when
+ * it starts and again when the agent says it is done; the second is not
+ * awaited, so the chat's queue is not held for the length of a summary.
  */
 async function handleCompact(
   channel: Channel,
   message: IncomingMessage,
-  sessionManager: SessionManager,
-  instructions: string
+  sessionManager: SessionManager
 ): Promise<CommandResult> {
-  const session = sessionManager.getSession(
-    message.channel,
-    message.chatId,
-    message.threadId
-  );
-  if (!session) {
-    await sendCmdReply(channel, message, "ℹ️ No session here yet — say something first.");
-    return { handled: true };
-  }
+  const session = await sessionFor(channel, message, sessionManager);
+  if (!session) return { handled: true };
 
-  const sent = await sessionManager.compactSession(session.key, instructions);
+  const done = sessionManager.waitForCompact(session.key);
+  const sent = await sessionManager.compactSession(session.key);
   if (!sent.ok) {
     await sendCmdReply(channel, message, `⚠️ Not compacted — ${sent.reason}`);
     return { handled: true };
   }
   await sendCmdReply(channel, message, "📦 Compacting…");
-
-  void sessionManager
-    .waitForCompact(session.key, sent.sentAt)
+  void done
     .then((o) => sendCmdReply(channel, message, compactReport(o)))
     .catch((err) => logger.warn("compact report failed", { err: (err as Error).message }));
   return { handled: true };
 }
 
-function compactReport(o: CompactOutcome | null): string {
-  if (!o) return "⚠️ No word from /compact after 10 minutes — have a look at the terminal.";
-  if (!o.compacted) return `⚠️ /compact did not compact: ${o.said || "(no output)"}`;
-  return (
-    `📦 Compacted — ${formatTokens(o.preTokens)} → ${formatTokens(o.postTokens)} tokens` +
-    ` in ${formatDuration(o.durationMs)}`
-  );
+function compactReport(o: { preTokens?: number; postTokens?: number; durationMs: number } | null): string {
+  if (!o) return "⚠️ No word that the compaction finished after 10 minutes.";
+  const sizes =
+    o.preTokens !== undefined
+      ? ` — ${formatTokens(o.preTokens)}${o.postTokens !== undefined ? ` → ${formatTokens(o.postTokens)}` : ""} tokens`
+      : "";
+  return `📦 Compacted${sizes} in ${formatDuration(o.durationMs)}`;
 }
 
 /**
- * `/exit` — end this session's claude. The record stays, so the next message
- * resumes the same conversation; this is a restart of one session, where
- * `cork restart` is a restart of all of them.
+ * `/exit` — end this session's agent. The record stays, so the next message
+ * resumes the same conversation.
  */
 async function handleExit(
   channel: Channel,
   message: IncomingMessage,
   sessionManager: SessionManager
 ): Promise<CommandResult> {
-  const session = sessionManager.getSession(
-    message.channel,
-    message.chatId,
-    message.threadId
-  );
-  if (!session) {
-    await sendCmdReply(channel, message, "ℹ️ No session here yet — say something first.");
-    return { handled: true };
-  }
+  const session = await sessionFor(channel, message, sessionManager);
+  if (!session) return { handled: true };
 
   const r = await sessionManager.exitSession(session.key);
-  let reply: string;
-  switch (r.result) {
-    case "exited":
-      reply = "👋 Claude exited — the next message resumes this conversation.";
-      break;
-    case "not-running":
-      reply = "ℹ️ Claude is not running here — the next message starts it again.";
-      break;
-    case "autopilot":
-      reply = "⚠️ Autopilot is running here — `/ap stop` first, or it brings the session straight back";
-      break;
-    case "asking":
-      reply = `⏳ Claude is asking before it exits${r.title ? ` (${r.title})` : ""} — answer it with \`/pick\`.`;
-      break;
-    case "failed":
-      reply = `⚠️ Not exited — ${r.reason}`;
-      break;
-  }
+  const reply =
+    r === "exited"
+      ? "👋 Exited — the next message resumes this conversation."
+      : r === "not-running"
+        ? "ℹ️ Nothing is running here — the next message starts it again."
+        : "⚠️ Autopilot is running here — `/ap stop` first, or it brings the session straight back";
   await sendCmdReply(channel, message, reply);
   return { handled: true };
-}
-
-/** The part of a captured pane worth putting in a chat message. */
-function dialogExcerpt(pane: string): string {
-  const lines = pane.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
-  return lines.slice(-20).join("\n").slice(-1200);
 }
 
 async function handleMentionOff(

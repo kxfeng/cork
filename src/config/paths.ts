@@ -25,7 +25,7 @@ export const paths = {
   // so they load into every session without touching ~/.claude or the workspace.
   agentDir: path.join(corkDir, "agent"),
   socketPath: path.join(corkDir, "cork.sock"),
-  // Sessions `cork restart` found busy, for the daemon it starts to wake.
+  // Sessions a stopping daemon found busy, for the next one to wake.
   wakeFile: path.join(corkDir, "wake-on-start.json"),
   logsDir: path.join(corkDir, "logs"),
   logFile: path.join(corkDir, "logs", "cork.log"),

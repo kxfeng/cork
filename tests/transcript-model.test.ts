@@ -5,7 +5,6 @@ import path from "node:path";
 import {
   contextWindowFor,
   formatModelName,
-  formatModelContext,
   readLatestUsage,
   lastTranscriptModel,
 } from "../src/session/transcript.js";
@@ -75,20 +74,20 @@ describe("contextWindowFor", () => {
   });
 });
 
-describe("formatModelContext", () => {
-  it("reports the percentage against the model's own window", () => {
-    const usage = {
-      model: "claude-opus-5",
-      inputTokens: 1_000,
-      cacheCreationTokens: 4_000,
-      cacheReadTokens: 95_000,
-    };
+describe("formatContext", () => {
+  it("reports the percentage against the model's own window", async () => {
+    const { formatContext } = await import("../src/session/status.js");
     // 100K of 1M is 10% — against the old 200K default it read 50%.
-    expect(formatModelContext(usage)).toBe("Opus 5 | 100K/1M | 10%");
+    expect(formatContext({ model: "claude-opus-5", contextTokens: 100_000, contextWindow: contextWindowFor("claude-opus-5") })).toBe(
+      "Opus 5 | 100K/1M | 10%"
+    );
   });
 
-  it("has a placeholder for a session with no transcript yet", () => {
-    expect(formatModelContext(null)).toBe("(no claude session yet)");
+  it("shows what the agent said, and a placeholder when it said nothing", async () => {
+    const { formatContext } = await import("../src/session/status.js");
+    expect(formatContext({ model: "gpt-6.3-astra" })).toBe("gpt-6.3-astra");
+    expect(formatContext({ contextTokens: 19_527 })).toBe("unknown model | 20K");
+    expect(formatContext(undefined)).toBe("(nothing yet)");
   });
 });
 

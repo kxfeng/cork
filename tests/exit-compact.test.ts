@@ -1,179 +1,176 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { describe, it, expect, afterEach, vi } from "vitest";
 
 /**
- * `/exit` and `/compact` from chat: typed into the pane, never sent over the
- * channel, where a slash command arrives as a sentence.
- *
- * Driven against a scripted tmux. The typing itself is sendSlashCommand's and
- * has its own tests; here it is stubbed, and what matters is what cork does
- * around it — what it refuses, and how it reads the outcome.
+ * `/exit` ends a session's agent and keeps its record; `/compact` asks the
+ * agent to summarise now and reports when it says it has.
  */
 
-/**
- * The dialog claude raised for `/exit` with a background shell running, as
- * captured off a real 200-column pane (CLI 2.1.280).
- */
-const EXIT_DIALOG = [
-  "✻ Sautéed for 3s · done 7:52 AM · 1 shell still running",
-  "▔".repeat(200),
-  "   Background work is running",
-  "   The following will stop when you exit:",
-  "   shell · sleep 613",
-  "   ❯ 1. Exit and stop tasks",
-  "     2. Move to background and exit",
-  "     3. Stay",
-  "   Enter to confirm · Esc to cancel",
-].join("\n");
-
-const { tmux } = vi.hoisted(() => ({
-  tmux: { live: new Set<string>(), screen: "" },
-}));
-vi.mock("node:child_process", () => ({
-  execSync: (cmd: string) => {
-    if (cmd.includes("list-sessions")) return [...tmux.live].join("\n");
-    if (cmd.includes("pane_width")) return "200";
-    if (cmd.includes("capture-pane")) return tmux.screen;
-    return "";
-  },
-}));
-
-const KEY = "k1";
-const SID = "sid-k1";
-const PANE = `cork_${KEY}`;
-let dir: string;
-let home: string;
-const realHome = process.env.HOME;
-const FAST = { waitMs: 300, pollMs: 10 };
-
-async function makeManager() {
-  vi.resetModules(); // paths.ts reads CORK_DIR at import time
-  const { SessionManager } = await import("../src/session/manager.js");
-  const mgr = new SessionManager({
-    defaultWorkspace: dir,
-    claude: { permissionMode: "default", extraArgs: [] },
-    channels: {},
-  } as never) as any;
-  return mgr;
-}
-
-function status(s: string): void {
-  const reg = path.join(home, ".claude", "sessions");
-  fs.mkdirSync(reg, { recursive: true });
-  fs.writeFileSync(path.join(reg, "1.json"), JSON.stringify({ sessionId: SID, status: s }));
-}
-
-beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "cork-exit-"));
-  home = path.join(dir, "home");
-  process.env.CORK_DIR = dir;
-  process.env.HOME = home;
-  fs.mkdirSync(path.join(dir, "sessions", KEY), { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "sessions", KEY, "session.json"),
-    JSON.stringify({
-      sessionId: SID,
-      channel: "lark",
-      chatId: "oc_x",
-      chatType: "group",
-      chatName: "x",
-      workspace: dir,
-      createdAt: new Date().toISOString(),
-      lastActiveAt: new Date().toISOString(),
-      lastMessagePreview: "",
-      claudeSessionStarted: true,
-    })
-  );
-  tmux.live = new Set([PANE]);
-  tmux.screen = "";
-  status("idle");
+vi.hoisted(() => {
+  process.env.CORK_DIR = `${process.env.TMPDIR || "/tmp"}/cork-exit-compact-${process.pid}`;
 });
+
+import fs from "node:fs";
+import { fakeManager, settle, type FakeSession } from "./helpers/fake-agent.js";
+import { saveAutopilot } from "../src/session/autopilot.js";
+import { loadSession } from "../src/session/store.js";
+import { handleCommand } from "../src/dispatcher/commands.js";
+
+async function running() {
+  const { mgr, backend } = fakeManager();
+  vi.spyOn(mgr, "panePath").mockReturnValue("/usr/bin");
+  mgr.prepareSession({ channel: "lark", chatId: "oc_1" });
+  await settle();
+  const key = mgr.sessionKeyFor("lark", "oc_1")!;
+  return { mgr, backend, key, agent: backend.sessionFor(key) as FakeSession };
+}
+
+/** Run a command in oc_1 and collect cork's replies. */
+async function command(mgr: Parameters<typeof handleCommand>[2], text: string) {
+  const replies: string[] = [];
+  const channel = { sendReply: async (_c: string, t: string) => void replies.push(t) } as never;
+  await handleCommand(
+    channel,
+    { channel: "lark", chatId: "oc_1", chatType: "group", messageId: "om", senderId: "ou", text } as never,
+    mgr
+  );
+  return replies;
+}
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
-  delete process.env.CORK_DIR;
-  process.env.HOME = realHome;
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(process.env.CORK_DIR!, { recursive: true, force: true });
 });
 
-describe("/exit", () => {
-  it("types /exit and reports the pane gone", async () => {
-    const mgr = await makeManager();
-    const typed: string[] = [];
-    mgr.sendSlashCommand = async (_k: string, c: string) => {
-      typed.push(c);
-      tmux.live.delete(PANE); // claude leaves
-      return { ok: true };
-    };
-    expect(await mgr.exitSession(KEY, FAST)).toEqual({ result: "exited" });
-    expect(typed).toEqual(["/exit"]);
-  });
-
-  it("reports the question claude asks instead of leaving", async () => {
-    // A background shell would die with it, so claude asks. The dialog is left
-    // for a person: the watcher reports it and /pick answers it.
-    const mgr = await makeManager();
-    mgr.sendSlashCommand = async () => {
-      tmux.screen = EXIT_DIALOG;
-      return { ok: true };
-    };
-    expect(await mgr.exitSession(KEY, FAST)).toEqual({
-      result: "asking",
-      title: "Background work is running",
-    });
+describe("exitSession", () => {
+  it("closes the agent and keeps the record, so the next message resumes", async () => {
+    const { mgr, key, agent } = await running();
+    expect(await mgr.exitSession(key)).toBe("exited");
+    expect(agent.closed).toBe(true);
+    expect(mgr.agentOf(key)).toBeUndefined();
+    expect(loadSession(key)?.sessionId).toBe(agent.id);
   });
 
   it("does not start a stopped session just to stop it", async () => {
-    tmux.live.clear();
-    const mgr = await makeManager();
-    mgr.sendSlashCommand = vi.fn();
-    expect(await mgr.exitSession(KEY, FAST)).toEqual({ result: "not-running" });
-    expect(mgr.sendSlashCommand).not.toHaveBeenCalled();
+    const { mgr, backend, key } = await running();
+    await mgr.exitSession(key);
+    expect(await mgr.exitSession(key)).toBe("not-running");
+    expect(backend.starts).toHaveLength(1);
   });
 
-  it("refuses while an autopilot run would bring the pane straight back", async () => {
-    const mgr = await makeManager();
-    const { saveAutopilot } = await import("../src/session/autopilot.js");
-    saveAutopilot(KEY, { state: "running" } as never);
-    mgr.sendSlashCommand = vi.fn();
-    expect(await mgr.exitSession(KEY, FAST)).toEqual({ result: "autopilot" });
-    expect(mgr.sendSlashCommand).not.toHaveBeenCalled();
+  it("says not-running for a key it has no session for", async () => {
+    const { mgr } = fakeManager();
+    expect(await mgr.exitSession("nope")).toBe("not-running");
   });
 
-  it("refuses mid-turn, where a typed command can arrive as a sentence", async () => {
-    status("busy");
-    const mgr = await makeManager();
-    mgr.sendSlashCommand = vi.fn();
-    expect(await mgr.exitSession(KEY, FAST)).toMatchObject({ result: "failed", reason: /mid-turn/ });
-    expect(mgr.sendSlashCommand).not.toHaveBeenCalled();
+  it("refuses while an autopilot run would bring the session straight back", async () => {
+    const { mgr, key, agent } = await running();
+    saveAutopilot(key, { state: "running" } as never);
+    expect(await mgr.exitSession(key)).toBe("autopilot");
+    expect(agent.closed).toBe(false);
+  });
+});
+
+describe("compactSession and waitForCompact", () => {
+  it("asks the agent to compact", async () => {
+    const { mgr, key, agent } = await running();
+    expect(await mgr.compactSession(key)).toEqual({ ok: true });
+    expect(agent.compacts).toBe(1);
+  });
+
+  it("says why when the agent refuses", async () => {
+    const { mgr, key, agent } = await running();
+    vi.spyOn(agent, "compact").mockRejectedValue(new Error("nothing to compact"));
+    expect(await mgr.compactSession(key)).toEqual({ ok: false, reason: "nothing to compact" });
+  });
+
+  it("refuses a session that is not running", async () => {
+    const { mgr } = fakeManager();
+    expect(await mgr.compactSession("nope")).toEqual({ ok: false, reason: "the session is not running" });
+    expect(await mgr.waitForCompact("nope")).toBeNull();
+  });
+
+  it("resolves with the sizes and how long it took when the agent reports it", async () => {
+    const { mgr, key, agent } = await running();
+    vi.useFakeTimers({ now: 1_000_000 });
+    const done = mgr.waitForCompact(key);
+    vi.setSystemTime(1_042_000);
+    agent.emit("compacted", { preTokens: 150_000, postTokens: 20_000 });
+    expect(await done).toEqual({ preTokens: 150_000, postTokens: 20_000, durationMs: 42_000 });
+  });
+
+  it("resolves null when the agent exits first", async () => {
+    const { mgr, key, agent } = await running();
+    const done = mgr.waitForCompact(key);
+    agent.die();
+    expect(await done).toBeNull();
+  });
+
+  it("resolves null when nothing comes back in time", async () => {
+    const { mgr, key } = await running();
+    vi.useFakeTimers();
+    const done = mgr.waitForCompact(key, 5_000);
+    vi.advanceTimersByTime(5_000);
+    expect(await done).toBeNull();
+  });
+
+  it("stops listening once it has an answer", async () => {
+    const { mgr, key, agent } = await running();
+    const done = mgr.waitForCompact(key);
+    agent.emit("compacted", {});
+    await done;
+    expect(agent.listenerCount("exited")).toBe(1); // only the manager's own
+  });
+});
+
+describe("/exit", () => {
+  it("says the next message resumes", async () => {
+    const { mgr } = await running();
+    expect(await command(mgr, "/exit")).toEqual(["👋 Exited — the next message resumes this conversation."]);
+  });
+
+  it("says nothing is running when nothing is", async () => {
+    const { mgr, key } = await running();
+    await mgr.exitSession(key);
+    expect(await command(mgr, "/exit")).toEqual([
+      "ℹ️ Nothing is running here — the next message starts it again.",
+    ]);
+  });
+
+  it("points at /ap stop while autopilot runs", async () => {
+    const { mgr, key } = await running();
+    saveAutopilot(key, { state: "running" } as never);
+    const [reply] = await command(mgr, "/exit");
+    expect(reply).toContain("/ap stop");
+  });
+
+  it("asks for a message first in a chat with no session", async () => {
+    const { mgr } = fakeManager();
+    expect(await command(mgr, "/exit")).toEqual(["ℹ️ No session here yet — say something first."]);
   });
 });
 
 describe("/compact", () => {
-  it("types the instructions along with the command", async () => {
-    const mgr = await makeManager();
-    const typed: string[] = [];
-    mgr.sendSlashCommand = async (_k: string, c: string) => {
-      typed.push(c);
-      return { ok: true };
-    };
-    const r = await mgr.compactSession(KEY, "keep only the TCC findings");
-    expect(r.ok).toBe(true);
-    expect(typed).toEqual(["/compact keep only the TCC findings"]);
+  it("says it started, then reports the result when the agent does", async () => {
+    const { mgr, agent } = await running();
+    const replies = await command(mgr, "/compact");
+    expect(replies).toEqual(["📦 Compacting…"]);
+    expect(agent.compacts).toBe(1);
+    agent.emit("compacted", { preTokens: 150_000, postTokens: 20_000 });
+    await settle();
+    expect(replies[1]).toMatch(/^📦 Compacted — .+ → .+ tokens in \d+s$/);
   });
 
-  it("refuses mid-turn", async () => {
-    status("busy");
-    const mgr = await makeManager();
-    mgr.sendSlashCommand = vi.fn();
-    expect(await mgr.compactSession(KEY, "")).toMatchObject({ ok: false, reason: /mid-turn/ });
-    expect(mgr.sendSlashCommand).not.toHaveBeenCalled();
+  it("is not a compact with instructions any more", async () => {
+    // `/compact <text>` falls through to the agent as an ordinary message.
+    const { mgr, agent } = await running();
+    expect(await command(mgr, "/compact keep the TCC findings")).toEqual([]);
+    expect(agent.compacts).toBe(0);
   });
 
-  it("gives up waiting when nothing comes back", async () => {
-    const mgr = await makeManager();
-    expect(await mgr.waitForCompact(KEY, Date.now(), FAST)).toBeNull();
+  it("says why when the session is not running", async () => {
+    const { mgr, key } = await running();
+    await mgr.exitSession(key);
+    expect(await command(mgr, "/compact")).toEqual(["⚠️ Not compacted — the session is not running"]);
   });
 });

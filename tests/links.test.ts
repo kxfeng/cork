@@ -58,23 +58,20 @@ function message(chatId: string, extra: Partial<IncomingMessage> = {}): Incoming
 }
 
 /** A manager with a fake socket that records what each session was sent, and
- * no real panes: starting a session only marks it started. */
+ * no real agents: starting a session only marks it started. */
 function newManager() {
   const mgr = new SessionManager({ defaultWorkspace: "/tmp", claude: {}, channels: {} } as never);
   const sent: Array<{ key: string; meta: Record<string, string>; content: string }> = [];
-  mgr.setUdsServer({
-    on: () => {},
-    sendToChannel: (key: string, msg: { meta: Record<string, string>; content: string }) => {
-      sent.push({ key, meta: msg.meta, content: msg.content });
-      return true;
-    },
-  } as never);
+  vi.spyOn(mgr as any, "sendToAgent").mockImplementation((s: any, msg: any) => {
+    sent.push({ key: s.key, meta: msg.meta, content: msg.content });
+  });
   const started: string[] = [];
   vi.spyOn(mgr as any, "startSession").mockImplementation((s: any) => {
     started.push(s.key);
     s.state = "starting";
   });
-  vi.spyOn(mgr as any, "killTmux").mockImplementation(() => {});
+  vi.spyOn(mgr as any, "stopAgent").mockImplementation(async () => {});
+  vi.spyOn(mgr, "stopSessionByKey");
   return { mgr, sent, started };
 }
 
@@ -158,7 +155,7 @@ describe("linking and delivery", () => {
     expect(mgr.link("lark", "oc_g", "main")).toEqual({ ok: true });
 
     expect(loadSession("own")!.linkTo).toBe("main");
-    expect((mgr as any).killTmux).toHaveBeenCalledWith("own");
+    expect(mgr.stopSessionByKey).toHaveBeenCalledWith("own");
     expect(started).toEqual(["main"]);
     expect(mgr.linkOf("lark", "oc_g")).toBe("main");
   });
@@ -363,7 +360,7 @@ describe("review fixes", () => {
     saveSession("gt", meta("oc_g", { threadId: "omt_1" }));
     const { mgr } = newManager();
     mgr.link("lark", "oc_g", "main");
-    expect((mgr as any).killTmux).toHaveBeenCalledWith("gt");
+    expect(mgr.stopSessionByKey).toHaveBeenCalledWith("gt");
   });
 });
 
@@ -375,10 +372,9 @@ describe("commands in a linked chat", () => {
     const router = new MessageRouter({ defaultWorkspace: "/tmp", claude: {}, channels: {} } as never);
     const mgr = router.sessionManager;
     const sent: string[] = [];
-    mgr.setUdsServer({
-      on: () => {},
-      sendToChannel: (_k: string, m: { content: string }) => (sent.push(m.content), true),
-    } as never);
+    vi.spyOn(mgr as any, "sendToAgent").mockImplementation((_s: any, m: any) => {
+      sent.push(m.content);
+    });
     connect(mgr, "main");
     const replies: string[] = [];
     const channel = { name: "lark", sendReply: async (_c: string, t: string) => (replies.push(t), { messageId: "x" }) };
@@ -454,7 +450,7 @@ describe("linked chats in /status", () => {
       mentionRequired: true,
       workspace: "/tmp",
       sessionId: "s",
-      claudeContext: "-",
+      context: "-",
       terminal: "t",
       linked,
     });
@@ -474,7 +470,7 @@ describe("linked chats in /status", () => {
     saveSession("g", meta("oc_g", { chatName: "oc_g", linkTo: "main" }));
     const text = formatStatusMarkdown({
       key: "main", chatName: "x", channel: "lark", chatType: "p2p", isThread: false,
-      mentionRequired: true, workspace: "/tmp", sessionId: "s", claudeContext: "-",
+      mentionRequired: true, workspace: "/tmp", sessionId: "s", context: "-",
       terminal: "t", linked: linkedChats("main"),
     });
     expect(text.split("\n").at(-1)).toBe("Linked chat: (unnamed chat)");
@@ -484,7 +480,7 @@ describe("linked chats in /status", () => {
     const { formatStatusMarkdown } = await import("../src/session/status.js");
     const text = formatStatusMarkdown({
       key: "k", chatName: "x", channel: "lark", chatType: "group", isThread: false,
-      mentionRequired: true, workspace: "/tmp", sessionId: "s", claudeContext: "-",
+      mentionRequired: true, workspace: "/tmp", sessionId: "s", context: "-",
       terminal: "t", linked: [],
     });
     expect(text).not.toContain("Linked");

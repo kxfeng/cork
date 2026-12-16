@@ -2,8 +2,9 @@ import { enqueueCommand } from "../daemon/command-spool.js";
 import { listSessions } from "../session/store.js";
 import { chatRecord, linkedInto } from "../session/links.js";
 import type { SessionMeta } from "../session/store.js";
-import { TMUX_PREFIX, tmuxAttachHint } from "../session/tmux.js";
-import { readLatestUsage, formatModelContext } from "../session/transcript.js";
+import { AgentBackends } from "../agent/index.js";
+import { loadConfig } from "../config/loader.js";
+import { formatContext } from "../session/status.js";
 
 /**
  * What to call a chat. A session warmed before anyone spoke, or one on a
@@ -53,18 +54,22 @@ export async function sessionList(): Promise<void> {
   }
 
   const byKey = new Map(sessions.map((s) => [s.key, s.meta]));
+  // Context usage is the agent's to report (conversationInfo), as for /status.
+  const backends = new AgentBackends(loadConfig(), (bin) => bin);
   for (const { key, meta } of sessions) {
     const typeLabel = meta.chatType === "group" ? "Group" : "P2P";
     // Without this a thread is indistinguishable from its parent chat: both
     // carry the same name and type, and only the key suffix tells them apart.
     const label = meta.threadId ? `${typeLabel}, thread` : typeLabel;
     const name = displayName(meta);
-    const usage = await readLatestUsage(meta.workspace, meta.sessionId);
+    const usage = meta.linkTo
+      ? undefined
+      : (await backends.get(meta.agent ?? "claude").conversationInfo(meta.sessionId, meta.workspace).catch(() => ({ usage: undefined }))).usage;
     // Labels padded to a common 15-char column so the colons line up.
     console.log(`[${key}]`);
     console.log(`  Chat:           ${name} (${label})`);
     if (meta.linkTo) {
-      // Nothing else of a linked chat's record is in use: no Claude runs for it.
+      // Nothing else of a linked chat's record is in use: no agent runs for it.
       const to = byKey.get(meta.linkTo);
       console.log(`  Chat id:        ${meta.chatId}`);
       console.log(`  Linked to:      ${meta.linkTo}${to ? ` (${displayName(to)})` : " (missing)"}`);
@@ -77,13 +82,14 @@ export async function sessionList(): Promise<void> {
       console.log(`  Linked chats:   ${linked.map((r) => `${displayName(r.meta)} (${r.meta.chatId})`).join(", ")}`);
     }
     console.log(`  Workspace:      ${meta.workspace}`);
-    console.log(`  Claude session: ${meta.sessionId}`);
-    console.log(`  Claude context: ${formatModelContext(usage)}`);
+    console.log(`  Agent:          ${meta.agent ?? "claude"}`);
+    console.log(`  Agent session:  ${meta.sessionId}`);
+    console.log(`  Context:        ${formatContext(usage)}`);
     console.log(`  Last active:    ${meta.lastActiveAt}`);
     console.log(`  Last msg:       ${meta.lastMessagePreview || "(none)"}`);
-    console.log(`  Terminal:       ${tmuxAttachHint(`${TMUX_PREFIX}${key}`)}`);
     console.log();
   }
+  await backends.shutdown();
 }
 
 /**

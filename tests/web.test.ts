@@ -4,17 +4,16 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import WebSocket from "ws";
 
 /**
- * The web terminal hands out an interactive shell, so these auth tests are
- * load-bearing, not hygiene.
+ * The web page drives an agent that runs commands on this machine, so these
+ * auth tests are load-bearing, not hygiene.
  *
  * The token is the gate, always — loopback is not an authentication story, since
  * a reverse proxy can republish the port and a proxied caller can assert any
  * Host/Origin it likes. The Origin / Sec-Fetch-Site checks are the second layer:
  * they stop a page the user merely *visits* from driving the server through their
- * browser (WebSocket ignores CORS, so this is a real attack even with a token).
+ * browser.
  *
  * Runs against its own CORK_DIR and its own tmux server (CORK_TMUX_LABEL) so it
  * can never touch the user's live sessions.
@@ -90,14 +89,14 @@ function rawFull(headers: Record<string, string>, pathQ: string): Promise<string
 
 let token: string;
 
-async function startServer(cfg: Record<string, unknown> = {}) {
+async function startServer(cfg: Record<string, unknown> = {}, sessions?: unknown) {
   vi.resetModules(); // paths.ts / tmux.ts read their env at import time
   PORT += 1;
   SELF = `http://127.0.0.1:${PORT}`;
   const { WebServer } = await import("../src/web/server.js");
   // No session manager: the routes under test read the store directly, which is
   // also the shape the daemon presents for a session it has not loaded.
-  server = new WebServer({ port: PORT, ...cfg } as never);
+  server = new WebServer({ port: PORT, ...cfg } as never, sessions as never);
   await server.start();
   token = new URL(server.url()).searchParams.get("token")!;
 }
@@ -114,24 +113,6 @@ const auth = (extra: Record<string, string> = {}) => ({
   Authorization: `Bearer ${token}`,
   ...extra,
 });
-
-/** Connect a WebSocket the way a browser would: chosen Origin, token via query
- *  (the browser WebSocket API cannot set headers). */
-function wsConnect(
-  origin: string,
-  query = `session=${KEY}`,
-  headers: Record<string, string> = {}
-): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const q = query.includes("token=") ? query : `${query}&token=${token}`;
-    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?${q}`, {
-      origin,
-      headers,
-    });
-    ws.on("open", () => resolve(ws));
-    ws.on("error", reject);
-  });
-}
 
 describe("web terminal", () => {
   beforeEach(() => {
@@ -168,6 +149,88 @@ describe("web terminal", () => {
     delete process.env.CORK_DIR;
     delete process.env.CORK_TMUX_LABEL;
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe("live events", () => {
+    it("streams what the agent is doing, and when its log grew, behind the token", async () => {
+      const { EventEmitter } = await import("node:events");
+      const log = path.join(dir, "agent-log.jsonl");
+      fs.writeFileSync(log, "");
+      const sessions = Object.assign(new EventEmitter(), {
+        getSessionByKey: () => undefined,
+        liveActivity: () => ({ state: "busy" }),
+        transcriptOf: async () => log,
+      });
+      await startServer({}, sessions);
+      expect((await fetch(`${SELF}/api/session/events?session=${KEY}`)).status).toBe(401);
+
+      const ctl = new AbortController();
+      const r = await fetch(`${SELF}/api/session/events?session=${KEY}`, { headers: auth(), signal: ctl.signal });
+      expect(r.headers.get("content-type")).toBe("text/event-stream");
+      const reader = r.body!.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      const next = async () => {
+        while (!buf.includes("\n\n")) buf += dec.decode((await reader.read()).value, { stream: true });
+        const i = buf.indexOf("\n\n");
+        const ev = JSON.parse(buf.slice(6, i));
+        buf = buf.slice(i + 2);
+        return ev;
+      };
+      expect(await next()).toEqual({ type: "state", state: "busy" });
+      sessions.emit("activity", "other-key", "output"); // not this session: nothing
+      sessions.emit("activity", KEY, "output");
+      expect(await next()).toEqual({ type: "output" });
+      // The agent's log growing is news too, before the agent says anything.
+      await new Promise((res) => setTimeout(res, 50));
+      fs.appendFileSync(log, '{"type":"user"}\n');
+      expect(await next()).toEqual({ type: "output" });
+      ctl.abort();
+      await new Promise((res) => setTimeout(res, 50));
+      expect(sessions.listenerCount("activity")).toBe(0);
+      fs.rmSync(log, { force: true });
+    });
+  });
+
+  describe("chat history", () => {
+    const realHome = process.env.HOME;
+    afterEach(() => {
+      process.env.HOME = realHome;
+    });
+
+    it("pages the session's transcript, newest last, behind the token", async () => {
+      // transcriptPath() resolves under os.homedir(), which follows HOME.
+      process.env.HOME = dir;
+      const proj = path.join(dir, ".claude", "projects", fs.realpathSync("/tmp").replace(/[^a-zA-Z0-9]/g, "-"));
+      fs.mkdirSync(proj, { recursive: true });
+      const row = (text: string) =>
+        JSON.stringify({ type: "user", message: { role: "user", content: text } });
+      fs.writeFileSync(path.join(proj, "s1.jsonl"), ["one", "two", "three"].map(row).join("\n") + "\n");
+      // The log's location is the agent's to say (SessionManager.transcriptOf).
+      const file = path.join(proj, "s1.jsonl");
+      await startServer({}, { transcriptOf: async () => file, getSessionByKey: () => undefined } as never);
+
+      expect((await fetch(`${SELF}/api/session/history?session=${KEY}`)).status).toBe(401);
+
+      const r = await fetch(`${SELF}/api/session/history?session=${KEY}&limit=2`, { headers: auth() });
+      expect(r.status).toBe(200);
+      const page = await r.json();
+      expect(page.items.map((i: { text: string }) => i.text)).toEqual(["two", "three"]);
+      expect(page.done).toBe(false);
+
+      const older = await fetch(
+        `${SELF}/api/session/history?session=${KEY}&before=${page.before}`,
+        { headers: auth() }
+      ).then((x) => x.json());
+      expect(older.items.map((i: { text: string }) => i.text)).toEqual(["one"]);
+      expect(older.done).toBe(true);
+    });
+
+    it("answers 404 for a session it does not know", async () => {
+      await startServer();
+      const r = await fetch(`${SELF}/api/session/history?session=nope`, { headers: auth() });
+      expect(r.status).toBe(404);
+    });
   });
 
   describe("token gate", () => {
@@ -212,18 +275,6 @@ describe("web terminal", () => {
       expect(line).toContain("200");
     });
 
-    it("rejects a WebSocket with no token", async () => {
-      await startServer();
-      await expect(
-        new Promise((resolve, reject) => {
-          const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?session=${KEY}`, {
-            origin: SELF,
-          });
-          ws.on("open", () => resolve(ws));
-          ws.on("error", reject);
-        })
-      ).rejects.toThrow();
-    });
   });
 
   describe("browser provenance (second layer)", () => {
@@ -265,20 +316,15 @@ describe("web terminal", () => {
       );
       expect(line).toContain("403");
     });
-
-    it("rejects a WebSocket from a hostile origin — WS ignores CORS", async () => {
-      await startServer();
-      await expect(wsConnect("http://evil.example.com")).rejects.toThrow();
-    });
   });
 
   /**
    * `ssh -L 6781:localhost:6780` (or any reverse proxy) makes the browser reach
    * cork at one port while cork listens on another. The page then lives at the
-   * external port and every fetch / WebSocket it makes carries that port in Host
+   * external port and every fetch it makes carries that port in Host
    * and Origin — not cork's listen port. Two regressions live here:
    *   1. Same-origin must be judged against the browser's port (the Host header),
-   *      or the WebSocket handshake is rejected and the pane reads "detached".
+   *      or every API call from the page is rejected.
    *   2. No cookie is ever set, so a second cork reached at 127.0.0.1 on another
    *      port can never receive this one's token (cookies are not isolated by
    *      port; localStorage, where the page keeps the token, is).
@@ -286,25 +332,21 @@ describe("web terminal", () => {
   describe("behind a port forward (ssh -L / reverse proxy)", () => {
     const EXT = 19999; // the external port the browser sees; PORT is what we listen on
 
-    it("accepts a WebSocket whose Origin/Host carry the forwarded port", async () => {
-      execSync(`tmux -L ${LABEL} new-session -d -s cork_${KEY} 'sleep 30'`);
-      await startServer();
-      const ws = await wsConnect(`http://127.0.0.1:${EXT}`, `session=${KEY}`, {
-        host: `127.0.0.1:${EXT}`,
-      });
-      expect(ws.readyState).toBe(1);
-      ws.close();
-    }, 15_000);
-
-    it("still rejects a WebSocket whose Origin and Host disagree", async () => {
+    it("still rejects a request whose Origin and Host disagree", async () => {
       // Origin (listen port) ≠ Host (forwarded port): not same-origin, so a page
       // that is not ours cannot slip through just by being on some loopback port.
-      execSync(`tmux -L ${LABEL} new-session -d -s cork_${KEY} 'sleep 30'`);
       await startServer();
-      await expect(
-        wsConnect(SELF, `session=${KEY}`, { host: `127.0.0.1:${EXT}` })
-      ).rejects.toThrow();
-    }, 15_000);
+      const line = await rawGet(
+        {
+          Host: `127.0.0.1:${EXT}`,
+          Origin: SELF,
+          "Sec-Fetch-Site": "same-origin",
+          Authorization: `Bearer ${token}`,
+        },
+        "/api/sessions"
+      );
+      expect(line).toContain("403");
+    });
 
     it("accepts a Bearer API call under the forwarded Host, and sets no cookie", async () => {
       await startServer();
@@ -359,7 +401,7 @@ describe("web terminal", () => {
         workspace: "/tmp",
         sessionId: "s1",
       });
-      expect(s.terminal).toContain(`cork_${KEY}`);
+      expect(s.agent).toBe("claude");
     });
 
     it("404s for a key with no record anywhere", async () => {
@@ -384,147 +426,5 @@ describe("web terminal", () => {
       });
       expect(r.status).toBe(403);
     });
-  });
-
-  describe("pane bridge", () => {
-    const tmuxClients = () => {
-      try {
-        const out = execSync(
-          `tmux -L ${LABEL} list-clients -t cork_${KEY} 2>/dev/null || true`,
-          { encoding: "utf-8" }
-        ).trim();
-        return out ? out.split("\n").length : 0;
-      } catch {
-        return 0;
-      }
-    };
-
-    /**
-     * Wait for a condition instead of for a duration.
-     *
-     * These assertions are about a side effect landing — a client attaching, a
-     * pty being reaped — and a fixed sleep asserts "has the clock run out",
-     * which is a different question. Under the full suite, with a dozen files
-     * starting tmux servers at once, several hundred milliseconds stopped being
-     * enough and this file failed roughly one run in five.
-     */
-    /**
-     * Read from a socket until the text being looked for turns up.
-     *
-     * Same reason as `settles`: a fixed listen window asserts that the clock
-     * ran out, which under the full suite stopped being the same thing as
-     * "the pane had time to render and stream".
-     */
-    const streamUntil = (ws: WebSocket, needle: string, timeoutMs = 8000) =>
-      new Promise<string>((resolve) => {
-        let buf = "";
-        const finish = () => {
-          clearTimeout(timer);
-          clearInterval(poll);
-          ws.close();
-          resolve(buf);
-        };
-        const timer = setTimeout(finish, timeoutMs);
-        const poll = setInterval(() => {
-          if (buf.includes(needle)) finish();
-        }, 50);
-        ws.on("message", (d) => {
-          buf += d.toString();
-          if (buf.includes(needle)) finish();
-        });
-      });
-
-    const settles = async (check: () => boolean, timeoutMs = 5000) => {
-      const deadline = Date.now() + timeoutMs;
-      for (;;) {
-        if (check()) return true;
-        if (Date.now() >= deadline) return false;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-    };
-
-    /**
-     * A ghost `tmux attach` is not merely a leaked process: tmux sizes a window
-     * across ALL its clients, so a browser that has gone away keeps squeezing the
-     * pane for everyone still watching it. Closing the socket must reap the pty.
-     * (The other half — a tab that dies without sending a close frame — is caught
-     * by the heartbeat; see HEARTBEAT_MS.)
-     */
-    it("reaps the pty when the browser disconnects", async () => {
-      execSync(`tmux -L ${LABEL} new-session -d -s cork_${KEY} 'sleep 30'`);
-      await startServer();
-      expect(tmuxClients()).toBe(0);
-
-      const ws = await wsConnect(SELF);
-      expect(await settles(() => tmuxClients() === 1)).toBe(true);
-
-      ws.close();
-      expect(await settles(() => tmuxClients() === 0)).toBe(true);
-    }, 15_000);
-
-    /** Two tabs on one pane would be two tmux clients fighting over its width. */
-    it("keeps only the newest browser attached to a session", async () => {
-      execSync(`tmux -L ${LABEL} new-session -d -s cork_${KEY} 'sleep 30'`);
-      await startServer();
-
-      const first = await wsConnect(SELF);
-      expect(await settles(() => tmuxClients() === 1)).toBe(true);
-
-      const second = await wsConnect(SELF); // a second tab
-      expect(
-        await settles(() => first.readyState !== 1 && tmuxClients() === 1)
-      ).toBe(true);
-      expect(tmuxClients()).toBe(1); // still one — the first was dropped
-      expect(first.readyState).not.toBe(1); // ...and it was the first one
-
-      second.close();
-    }, 15_000);
-
-    it("streams the tmux pane to the browser", async () => {
-      execSync(`tmux -L ${LABEL} new-session -d -s cork_${KEY} 'echo CORK_WEB_OK; sleep 30'`);
-      await startServer();
-      const ws = await wsConnect(SELF);
-      const out = await streamUntil(ws, "CORK_WEB_OK");
-      expect(out).toContain("CORK_WEB_OK");
-    }, 15_000);
-
-    it("delivers browser keystrokes to the pane", async () => {
-      // `cat` echoes whatever it is fed, so a keystroke that lands comes back.
-      execSync(`tmux -L ${LABEL} new-session -d -s cork_${KEY} 'cat'`);
-      await startServer();
-      const ws = await wsConnect(SELF); // already open by the time this resolves
-      const out = await new Promise<string>((resolve) => {
-        let buf = "";
-        ws.on("message", (d) => (buf += d.toString()));
-        // Let tmux paint the pane before typing into it.
-        setTimeout(
-          () => ws.send(JSON.stringify({ type: "input", data: "CORK_TYPED\r" })),
-          400
-        );
-        setTimeout(() => {
-          ws.close();
-          resolve(buf);
-        }, 2000);
-      });
-      expect(out).toContain("CORK_TYPED");
-    }, 15_000);
-
-    /**
-     * Wide characters reached the browser as runs of `_` once, with the daemon
-     * started by launchd (no locale in its environment at all) — a tmux client
-     * that does not believe its terminal is UTF-8 mangles them exactly that way.
-     * `-u` plus a LANG on the pty is the documented guard and the symptom went
-     * away, but it has not reproduced since, so this only pins the end-to-end
-     * behaviour: CJK in a pane must arrive intact. It is NOT a regression test for
-     * the locale itself — stripping the guard does not currently fail it.
-     */
-    it("streams CJK from the pane through to the browser", async () => {
-      execSync(`tmux -L ${LABEL} new-session -d -s cork_${KEY} 'printf "中文测试\\n"; sleep 30'`);
-      await startServer();
-      const ws = await wsConnect(SELF);
-      const out = await streamUntil(ws, "中文测试");
-      expect(out).toContain("中文测试");
-      expect(out).not.toMatch(/_{4,}/); // the mangled form
-    }, 15_000);
   });
 });

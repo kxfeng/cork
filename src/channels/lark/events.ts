@@ -1,4 +1,6 @@
 import * as lark from "@larksuiteoapi/node-sdk";
+import { createSdkLogger } from "./client.js";
+import { answerFromCallback, fillCommand, menuCallbackValue, requestCallbackValue } from "./request-card.js";
 import type { Dispatcher, IncomingMessage, MentionRef } from "../types.js";
 import type { LarkChannelConfig } from "../../config/schema.js";
 import { getLogger } from "../../logger.js";
@@ -137,12 +139,91 @@ function handleChatGone(
   }
 }
 
+/**
+ * A click on a menu card (see menuCard): run its command as if the person had
+ * typed it in that chat, and turn the card into what was chosen. Only owners'
+ * clicks run anything — commands are theirs alone.
+ */
+export function handleMenuCallback(ctx: LarkEventContext, data: any): Record<string, unknown> | undefined {
+  const v = menuCallbackValue(data?.action?.value);
+  if (!v) return undefined;
+  const operator = data?.operator?.open_id;
+  const chatId = data?.context?.open_chat_id;
+  if (!operator || !ctx.config.owners.includes(operator)) {
+    return { toast: { type: "error", content: "Only the owner can do this." } };
+  }
+  if (!chatId) return { toast: { type: "error", content: "This card has lost its chat." } };
+  if (v.cancel) {
+    const id: string | undefined = data?.context?.open_message_id;
+    if (id) {
+      void ctx.channel
+        .settleMenu(id, v.title ?? "", "⏹ Cancelled", { command: "" })
+        .catch((err) => logger.warn("menu not settled", { err: (err as Error).message }));
+    }
+    return { toast: { type: "info", content: "Cancelled" } };
+  }
+  const cmd = v.form ? fillCommand(v.cmd, data?.action?.form_value) : v.cmd;
+  const menuId: string | undefined = data?.context?.open_message_id;
+  const message: IncomingMessage = {
+    channel: "lark",
+    chatId,
+    chatType: "group",
+    messageId: `card-${menuId ?? Date.now()}`,
+    senderId: operator,
+    text: cmd,
+    commandText: cmd,
+    fromOwner: true,
+    ...(menuId
+      ? { menu: { messageId: menuId, title: v.title ?? v.label, command: v.cmd, ...(v.form ? { values: data?.action?.form_value ?? {} } : {}) } }
+      : {}),
+  };
+  // Not awaited: the callback has to be answered within seconds.
+  void ctx.dispatcher.handleMessage(ctx.channel, message).catch((err) =>
+    logger.warn("menu command failed", { cmd, err: (err as Error).message })
+  );
+  logger.info("menu choice", { cmd });
+  // No card here: the command's reply takes the menu's place when it lands.
+  return { toast: { type: "success", content: v.label } };
+}
+
+/** Answer a request from a card click, and return the card's next state. */
+export function handleRequestCallback(ctx: LarkEventContext, data: any): Record<string, unknown> | undefined {
+  const v = requestCallbackValue(data?.action?.value);
+  if (!v) return undefined;
+  const toast = (type: "success" | "error" | "info", content: string) => ({ toast: { type, content } });
+  const operator = data?.operator?.open_id;
+  if (!operator || !ctx.config.owners.includes(operator)) {
+    logger.info("request card click from someone who is not an owner", { requestId: v.r });
+    return toast("error", "Only the owner can answer this.");
+  }
+  const request = ctx.dispatcher.pendingRequest?.(v.k, v.r) ?? null;
+  if (!request) {
+    return toast("info", "This is no longer waiting for an answer.");
+  }
+  const answer = answerFromCallback(request, v, data?.action?.form_value);
+  if ("error" in answer) return toast("error", answer.error);
+  if (!ctx.dispatcher.answerRequest?.(v.k, v.r, answer)) {
+    return toast("info", "This is no longer waiting for an answer.");
+  }
+  logger.info("request answered from a card", { requestId: v.r, cancel: "cancel" in answer });
+  // No card here: the daemon settles it when the answer lands (settleRequest).
+  return toast("success", "cancel" in answer ? "Cancelled" : "Answered");
+}
+
 export function createEventDispatcher(ctx: LarkEventContext): lark.EventDispatcher {
-  const dispatcher = new lark.EventDispatcher({});
+  // The SDK's own warnings (an event with no handler, say) go to cork's log.
+  const dispatcher = new lark.EventDispatcher({ logger: createSdkLogger() });
 
   let handlerCallCount = 0;
 
   dispatcher.register({
+    // A click on a request card (see request-card.ts). Arrives over the same
+    // long connection; what this returns goes back as the callback's response
+    // and replaces the card.
+    "card.action.trigger": async (data: any) => {
+      ctx.channel.markEventReceived();
+      return handleMenuCallback(ctx, data) ?? handleRequestCallback(ctx, data);
+    },
     "im.message.receive_v1": async (data: any) => {
       ctx.channel.markEventReceived();
       const callId = ++handlerCallCount;

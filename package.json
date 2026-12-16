@@ -1,7 +1,7 @@
 {
   "name": "cork",
   "version": "0.1.0",
-  "description": "A CLI daemon that bridges IM channels to Claude Code subprocesses",
+  "description": "A CLI daemon that bridges IM channels to coding agents (Claude Code, Codex)",
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
@@ -13,8 +13,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "prepare": "pnpm run build",
-    "boot": "pnpm install && pnpm link --global",
-    "postinstall": "node scripts/postinstall.js"
+    "boot": "pnpm install && pnpm link --global"
   },
   "keywords": [
     "claude",
@@ -30,21 +29,17 @@
   },
   "packageManager": "pnpm@10.33.0",
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.347",
     "@inquirer/prompts": "^8.4.1",
     "@larksuiteoapi/node-sdk": "^1.60.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@napi-rs/canvas": "^1.2.1",
     "@slack/socket-mode": "^2.0.7",
     "@slack/web-api": "^7.19.0",
-    "@xterm/addon-clipboard": "^0.2.0",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/addon-webgl": "^0.19.0",
-    "@xterm/headless": "^6.0.0",
-    "@xterm/xterm": "^6.0.0",
     "commander": "^14.0.3",
     "grammy": "^1.44.0",
     "jsonc-parser": "^3.3.1",
-    "node-pty": "^1.1.0",
+    "marked": "^18.4.2",
     "qrcode-terminal": "^0.12.0",
     "uuid": "^13.0.0",
     "winston": "^3.19.0",
@@ -59,10 +54,5 @@
     "tsx": "^4.21.0",
     "typescript": "^6.0.2",
     "vitest": "^4.1.4"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "node-pty"
-    ]
   }
 }

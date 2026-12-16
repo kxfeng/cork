@@ -22,6 +22,7 @@ function daemonWith(opts: {
       getSessionByKey: () =>
         opts.session === false ? undefined : { key: "s1", meta: { chatId: "oc_1", channel: "lark" } },
       takePendingReactions: () => [],
+      noteReply: () => {},
     },
   };
   daemon.findChannel = () => ({

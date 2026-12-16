@@ -1,3 +1,5 @@
+import type { AgentKind } from "../agent/types.js";
+
 export interface CorkConfig {
   defaultWorkspace: string;
   /**
@@ -10,17 +12,19 @@ export interface CorkConfig {
    */
   timezone?: string;
   claude: ClaudeConfig;
+  /** Which agent new sessions run, and per-agent settings. */
+  agent?: AgentConfig;
   autopilot: AutopilotConfig;
   channels: ChannelsConfig;
   web?: WebConfig;
 }
 
 /**
- * Browser terminal at http://127.0.0.1:<port>/ — the session list plus an
- * interactive xterm attached to each pane. On by default.
+ * Web view at http://127.0.0.1:<port>/ — the session list, each session's
+ * conversation, and a box to talk to it. On by default.
  *
- * Attaching to a pane is equivalent to a shell on this machine, and cork's panes
- * run Claude with permissions bypassed, so the token in ~/.cork/web-token (0600)
+ * Talking to a session is equivalent to a shell on this machine — cork's
+ * agents usually run with permissions bypassed — so the token in ~/.cork/web-token (0600)
  * is ALWAYS required — binding loopback is not itself an authentication story.
  * Any reverse proxy (nginx, ngrok, cloudflared, ssh -R) can republish a loopback
  * port, and a proxied request can carry any headers it likes: `Host` is routinely
@@ -37,8 +41,10 @@ export interface WebConfig {
   host?: string;
 }
 
+/** Settings for every agent; named `claude` for the configs that already exist. */
 export interface ClaudeConfig {
   permissionMode: "bypassPermissions" | "default";
+  /** No longer used: sessions are not started from a command line. */
   extraArgs: string[];
   /**
    * Compact at this percentage of the context window, for every session cork
@@ -67,7 +73,7 @@ export interface ClaudeConfig {
    */
   contextWindow?: number;
   /**
-   * Stop a session's pane once nothing has happened in it for this many hours.
+   * Stop a session's agent once nothing has happened in it for this many hours.
    * The record stays, so the next message resumes the same conversation. What
    * counts as something happening is in session/idle-stop.ts. 0 (or less)
    * turns it off.
@@ -75,13 +81,36 @@ export interface ClaudeConfig {
   idleStopHours?: number;
 }
 
+export interface AgentConfig {
+  /** The agent a new session runs. Defaults to "claude". */
+  default?: AgentKind;
+  claude?: {
+    /** Make every session visible in the Claude apps (Remote Control). On unless false. */
+    remoteControl?: boolean;
+  };
+  codex?: {
+    /**
+     * Run threads in Codex's shared app-server daemon (started if it is not
+     * running), so they show up wherever that daemon is visible. False runs a
+     * private app-server for cork instead. Defaults to true.
+     */
+    useDaemon?: boolean;
+  };
+}
+
 export interface AutopilotConfig {
   /**
-   * The model that judges an autopilot run when the worker says it is done —
-   * a separate `claude -p` with read-only tools (see session/evaluator.ts).
-   * Any id or alias claude accepts for `--model`. Defaults to `opus`.
+   * The model that judges a Claude session's autopilot run when the worker
+   * says it is done — a separate `claude -p` with read-only tools (see
+   * session/evaluator.ts). Any id or alias claude accepts for `--model`.
+   * Defaults to `opus`.
    */
   evaluatorModel: string;
+  /**
+   * The same for a Codex session's run, judged by `codex exec` in a read-only
+   * sandbox. Absent: Codex's own default model.
+   */
+  codexEvaluatorModel?: string;
 }
 
 export interface ChannelsConfig {

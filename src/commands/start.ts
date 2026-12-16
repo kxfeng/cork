@@ -12,7 +12,7 @@ import {
 import { LarkChannel } from "../channels/lark/index.js";
 import { SlackChannel } from "../channels/slack/index.js";
 import { TelegramChannel } from "../channels/telegram/index.js";
-import { killCorkTmuxServer } from "../session/tmux.js";
+import { execSync } from "node:child_process";
 import type { Channel } from "../channels/types.js";
 import { enableLogFile, getLogger } from "../logger.js";
 
@@ -75,12 +75,10 @@ export async function startForeground(): Promise<void> {
     }
   }
 
-  // Reap any cork tmux sessions left behind by a previous daemon that was
-  // SIGKILL'd (graceful shutdown already tears these down). They all live on
-  // cork's dedicated `-L cork` socket, so killing that whole server can only
-  // affect cork's own sessions — never a tmux server the user runs for their
-  // own work. The daemon brings a fresh server back up on boot.
-  killCorkTmuxServer();
+  // A cork from before agent backends ran each session in a pane on its own
+  // `-L cork` tmux server. Those panes would keep answering nobody; end them.
+  // Only cork's own socket, never a tmux server the user runs.
+  reapLegacyTmux();
 
   enableLogFile();
   const logger = getLogger("start");
@@ -157,7 +155,7 @@ export async function startBackground(): Promise<void> {
   if (st.present) teardown();
 
   // A foreground daemon someone started by hand would fight this one over the
-  // tmux server and sockets; refuse rather than double-run.
+  // socket and the sessions; refuse rather than double-run.
   const others = otherCorkProcesses();
   if (others.length > 0) {
     const pids = others.map((p) => p.pid);
@@ -185,5 +183,14 @@ export async function startBackground(): Promise<void> {
   } else {
     console.log(`Cork daemon started via ${now.manager}.`);
     console.log("Check status with 'cork status'.");
+  }
+}
+
+/** End the tmux server an older cork ran its sessions on, if one is left. */
+function reapLegacyTmux(): void {
+  try {
+    execSync(`tmux -L ${process.env.CORK_TMUX_LABEL || "cork"} kill-server`, { stdio: "pipe" });
+  } catch {
+    // No such server: the usual case.
   }
 }

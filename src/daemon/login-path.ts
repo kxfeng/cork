@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { AGENT_KINDS, AGENTS } from "../agent/types.js";
 
 /**
  * The PATH a session runs with, and the PATH the daemon itself runs with.
@@ -93,17 +94,18 @@ export function which(cmd: string, PATH: string): string | null {
  * The unit's / plist's PATH: the node that starts cork, claude, and the system
  * dirs. Both are looked up on the login shell's PATH without following
  * symlinks, so a Homebrew node comes out as /opt/homebrew/bin rather than a
- * versioned Cellar dir that the next upgrade removes. claude is here because a
- * session whose own PATH lookup failed must still be able to start it; every
+ * versioned Cellar dir that the next upgrade removes. The agents' CLIs are here
+ * because a session whose own PATH lookup failed must still be able to start
+ * them; every
  * other tool it can find on its own.
  */
 export function minimalPath(loginPath: string | null = resolveLoginPath()): string {
   const search = loginPath ?? process.env.PATH ?? "";
   const node = which("node", search);
-  const claude = which("claude", search);
+  const agents = AGENT_KINDS.map((k) => which(AGENTS[k].bin, search)).filter((p): p is string => !!p);
   const dirs = [
     node ? path.dirname(node) : path.dirname(process.execPath),
-    ...(claude ? [path.dirname(claude)] : []),
+    ...agents.map((p) => path.dirname(p)),
     ...(process.platform === "darwin" ? ["/opt/homebrew/bin"] : []),
     "/usr/local/bin",
     "/usr/bin",

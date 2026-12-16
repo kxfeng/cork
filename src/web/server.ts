@@ -3,29 +3,29 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { WebSocketServer, type WebSocket } from "ws";
-import * as pty from "node-pty";
 import { listSessions, loadSession } from "../session/store.js";
 import type { SessionManager } from "../session/manager.js";
-import { TMUX_PREFIX, tmuxLabel, liveTmuxSessions } from "../session/tmux.js";
 import { paths } from "../config/paths.js";
 import type { WebConfig } from "../config/schema.js";
 import { collectStatus } from "../session/status.js";
 import { linkedInto } from "../session/links.js";
 import { getLogger } from "../logger.js";
+import { readHistoryPage } from "./history.js";
+import { transcriptPath } from "../session/transcript.js";
+import { isAgentKind, type RequestAnswer } from "../agent/types.js";
 
 const logger = getLogger("web");
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /**
- * Attaching to a cork pane is equivalent to a shell on this machine, so what
+ * Talking to a cork session is equivalent to a shell on this machine, so what
  * gates this server is worth stating plainly.
  *
  * THE TOKEN IS THE GATE. Everything else is defence in depth.
  *
  * It is tempting to argue that a loopback-bound server needs no secret — a peer
- * on 127.0.0.1 is a local process, and a local process could just run
- * `tmux attach` anyway. That argument is false, because "reached us on loopback"
+ * on 127.0.0.1 is a local process, and a local process could just drive the
+ * agent itself anyway. That argument is false, because "reached us on loopback"
  * does not mean "is local": any reverse proxy (nginx, ngrok, cloudflared,
  * ssh -R) can republish this port to the world, and the request that then
  * arrives carries whatever headers the proxy and its client chose. `Host` is
@@ -34,13 +34,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
  * on every request, whatever we are bound to.
  *
  * The provenance headers below still earn their place: they are what stops a page
- * the user merely *visits* from driving this server through their browser — which
- * is a real attack even with a token, since WebSocket ignores CORS entirely and a
- * hostile page can open ws://127.0.0.1/ws directly. Unlike a proxied request,
+ * the user merely *visits* from driving this server through their browser — a
+ * cross-site form POST needs no CORS preflight. Unlike a proxied request,
  * these are set by the browser itself and script cannot forge them (both are
  * forbidden header names):
  *
- *   Origin           — present on every fetch and WS handshake; ours is
+ *   Origin           — present on every non-GET fetch; ours is
  *                      http://127.0.0.1:<port>, an attacker's is their site.
  *   Sec-Fetch-Site   — none (user typed/bookmarked) | same-origin (our page's
  *                      own request) | cross-site (someone else started it).
@@ -63,10 +62,8 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
  *   - HTTP APIs: an `Authorization: Bearer <token>` header the page sets from
  *     localStorage. A custom header is never sent cross-origin without CORS, and
  *     localStorage is per-origin, so the token only ever reaches its own server.
- *   - WebSocket: the token rides in the `?token=` query, because the browser
- *     WebSocket API cannot set request headers. It is read from localStorage and
- *     only sent to the page's own origin; WS URLs are not navigable, carry no
- *     Referer, and are kept out of our logs.
+ *   - The URL `cork status` prints carries it once as `?token=`, for the page to
+ *     store; the page drops it from the address bar.
  * The HTML shell and its assets carry no secrets and are served without a token,
  * so a reload or a bookmark of http://127.0.0.1:<port>/ loads the shell, which
  * then authenticates from localStorage.
@@ -79,15 +76,6 @@ function browserPort(hostHeader: string | undefined, fallback: number): number {
   const m = hostHeader?.match(/:(\d+)$/);
   return m ? Number(m[1]) : fallback;
 }
-
-/**
- * A closed tab does not reliably send a WebSocket close frame, so without this
- * the `tmux attach` behind it lives on as a ghost client — and since tmux sizes a
- * window across ALL its clients, a ghost keeps squeezing the pane for everyone
- * still watching. Ping each socket; a client that misses a beat is terminated,
- * which runs the close handler that reaps its pty.
- */
-const HEARTBEAT_MS = 15_000;
 
 /** Read the persisted token, minting one on first use. Kept 0600 — it is a key. */
 export function readOrCreateToken(): string {
@@ -127,14 +115,8 @@ function bearerToken(header: string | undefined): string | null {
 /**
  * Whether the browser says this request came from our own page (or from the user
  * typing the URL) rather than from another site's script. See LOOPBACK_HOSTS.
- * `strict` additionally demands an Origin — the WebSocket handshake always
- * carries one, so its absence means the caller is not a browser.
  */
-function sameOrigin(
-  headers: http.IncomingHttpHeaders,
-  port: number,
-  strict = false
-): boolean {
+function sameOrigin(headers: http.IncomingHttpHeaders, port: number): boolean {
   const origin = headers.origin;
   if (origin) {
     let u: URL;
@@ -144,12 +126,10 @@ function sameOrigin(
       return false;
     }
     if (!LOOPBACK_HOSTS.has(u.hostname) || u.port !== String(port)) return false;
-  } else if (strict) {
-    return false;
   }
 
   // Sent by every current browser. Absent for curl and friends, which is fine:
-  // a local process needs no exploit, it can just attach to tmux.
+  // a local process needs no exploit, it can just run an agent itself.
   const site = headers["sec-fetch-site"];
   if (site && site !== "none" && site !== "same-origin") return false;
 
@@ -157,26 +137,10 @@ function sameOrigin(
 }
 
 const ASSETS: Record<string, { file: string; type: string }> = {
-  "/assets/xterm.js": {
-    file: "@xterm/xterm/lib/xterm.js",
-    type: "text/javascript",
-  },
-  "/assets/xterm.css": { file: "@xterm/xterm/css/xterm.css", type: "text/css" },
-  "/assets/addon-fit.js": {
-    file: "@xterm/addon-fit/lib/addon-fit.js",
-    type: "text/javascript",
-  },
-  "/assets/addon-webgl.js": {
-    file: "@xterm/addon-webgl/lib/addon-webgl.js",
-    type: "text/javascript",
-  },
-  "/assets/addon-clipboard.js": {
-    file: "@xterm/addon-clipboard/lib/addon-clipboard.js",
-    type: "text/javascript",
-  },
+  "/assets/marked.js": { file: "marked/lib/marked.umd.js", type: "text/javascript" },
 };
 
-/** Resolve a bundled xterm asset out of node_modules, wherever cork is installed. */
+/** Resolve a bundled asset out of node_modules, wherever cork is installed. */
 function assetPath(rel: string): string | null {
   // dist/web/ -> package root is two levels up; also try the source layout.
   for (const root of [path.join(here, "..", ".."), path.join(here, "..", "..", "..")]) {
@@ -188,10 +152,6 @@ function assetPath(rel: string): string | null {
 
 export class WebServer {
   private server: http.Server | null = null;
-  private wss: WebSocketServer | null = null;
-  private heartbeat: NodeJS.Timeout | null = null;
-  /** The live browser attachment per session key — a second one replaces the first. */
-  private attached = new Map<string, WebSocket>();
   private readonly host: string;
   private readonly token: string;
 
@@ -210,28 +170,24 @@ export class WebServer {
   }
 
   /** Browser provenance + loopback Host. Defence in depth, not the gate. */
-  private originOk(
-    headers: http.IncomingHttpHeaders,
-    strict = false
-  ): boolean {
+  private originOk(headers: http.IncomingHttpHeaders): boolean {
     // Host is only meaningful as a rebinding defence while we are loopback-bound.
     if (LOOPBACK_HOSTS.has(this.host) && !hostIsLoopback(headers.host)) {
       return false;
     }
     // Same-origin is judged against the port the browser actually used (its Host
     // header), not the port we listen on. Under `ssh -L 6781:localhost:6780` the
-    // page lives at 127.0.0.1:6781 and its every fetch/WS carries
+    // page lives at 127.0.0.1:6781 and its every fetch carries
     // `Origin: http://127.0.0.1:6781`; comparing that to our listen port (6780)
-    // would fail the check and destroy the WebSocket handshake — which is what
-    // showed the pane as "detached". Host is already required loopback above, so
+    // would refuse every call. Host is already required loopback above, so
     // "Origin's port equals Host's port" is a true same-origin test.
-    return sameOrigin(headers, browserPort(headers.host, this.config.port), strict);
+    return sameOrigin(headers, browserPort(headers.host, this.config.port));
   }
 
   /**
    * The gate: a valid token. The page sends it as `Authorization: Bearer <token>`
-   * on API calls; the WebSocket cannot set headers, so it uses the `?token=` query.
-   * Both are read from the page's localStorage, so a token never leaves its origin.
+   * on API calls, read from its localStorage, so a token never leaves its origin.
+   * A first visit carries it as `?token=`.
    */
   private tokenOk(url: URL, headers: http.IncomingHttpHeaders): boolean {
     if (tokenMatches(bearerToken(headers.authorization), this.token)) return true;
@@ -240,36 +196,6 @@ export class WebServer {
 
   async start(): Promise<void> {
     this.server = http.createServer((req, res) => this.handleHttp(req, res));
-    this.wss = new WebSocketServer({ noServer: true });
-
-    this.server.on("upgrade", (req, socket, head) => {
-      const url = new URL(req.url || "/", "http://127.0.0.1");
-      // WebSocket is exempt from CORS, so this handshake is the single most
-      // attackable surface here. Demand an Origin (strict): a real browser always
-      // sends one, and a hostile page's will not be ours.
-      if (!this.originOk(req.headers, true) || !this.tokenOk(url, req.headers)) {
-        socket.destroy();
-        return;
-      }
-      const key = url.searchParams.get("session");
-      if (!key) {
-        socket.destroy();
-        return;
-      }
-      this.wss!.handleUpgrade(req, socket, head, (ws) => this.attach(ws, key));
-    });
-
-    this.heartbeat = setInterval(() => {
-      for (const ws of this.wss!.clients) {
-        const c = ws as WebSocket & { isAlive?: boolean };
-        if (c.isAlive === false) {
-          c.terminate(); // fires "close" → reaps the pty
-          continue;
-        }
-        c.isAlive = false;
-        c.ping();
-      }
-    }, HEARTBEAT_MS);
 
     await new Promise<void>((resolve, reject) => {
       this.server!.once("error", reject);
@@ -278,16 +204,12 @@ export class WebServer {
 
     // Logged without the token — a log is no place for a key. `cork status`
     // prints the full URL; the token itself lives in ~/.cork/web-token (0600).
-    logger.info("web terminal listening", {
+    logger.info("web view listening", {
       url: `http://${this.host}:${this.config.port}/`,
     });
   }
 
   async stop(): Promise<void> {
-    if (this.heartbeat) clearInterval(this.heartbeat);
-    this.heartbeat = null;
-    this.wss?.clients.forEach((c) => c.terminate());
-    this.wss?.close();
     await new Promise<void>((resolve) => {
       if (!this.server) return resolve();
       this.server.close(() => resolve());
@@ -324,7 +246,7 @@ export class WebServer {
     // The HTML shell carries no secrets and must load before any auth can happen:
     // the token lives in the page's localStorage, which only its own JS can read.
     // So it is served without a token, and a reload or bookmark of / just works —
-    // the page then authenticates every API call and the WebSocket from there.
+    // the page then authenticates every API call from there.
     if (url.pathname === "/") {
       const html = path.join(here, "public", "index.html");
       if (!fs.existsSync(html)) {
@@ -344,7 +266,6 @@ export class WebServer {
     }
 
     if (url.pathname === "/api/sessions") {
-      const live = liveTmuxSessions();
       const all = listSessions();
       const sessions = all
         // A linked chat's record runs no Claude — there is nothing to open or
@@ -362,7 +283,8 @@ export class WebServer {
           workspace: meta.workspace,
           lastActiveAt: meta.lastActiveAt,
           isThread: !!meta.threadId,
-          alive: live.has(TMUX_PREFIX + key),
+          agent: meta.agent ?? "claude",
+          ...this.liveState(key),
         }))
         .sort((a, b) => {
           if (a.alive !== b.alive) return a.alive ? -1 : 1;
@@ -391,7 +313,9 @@ export class WebServer {
         res.writeHead(404).end("no such session");
         return;
       }
-      collectStatus(key, meta)
+      const sessions = this.sessions;
+      (sessions ? sessions.conversationInfo(key, meta) : Promise.resolve({ usage: undefined }))
+        .then((info) => collectStatus(key, meta, info.usage))
         .then((status) => {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify(status));
@@ -403,7 +327,113 @@ export class WebServer {
       return;
     }
 
-    // Open a Claude Code session that belongs to no chat. Separate from the
+    // One page of the conversation for the chat view, newest last. `before` is
+    // the byte offset the previous page answered with; absent, the page ends at
+    // the end of the transcript. Read straight from the agent's own log — Claude's
+    // transcript, or the Codex rollout the app-server names (thread/read) —
+    // nothing is kept for this by cork, so it works for a session whether or
+    // not it is running.
+    // What the open session's agent is doing, pushed as it changes (Server-Sent
+    // Events): "state" — off / starting / idle / busy / waiting — and "output" when its log grew (a message
+    // taken in, text, a tool call), so the page re-reads the history at once. Read with fetch, not EventSource, so the
+    // token goes in the Authorization header like every other call.
+    if (url.pathname === "/api/session/events") {
+      const key = url.searchParams.get("session") || "";
+      const sessions = this.sessions;
+      if (!sessions) {
+        res.writeHead(404).end("no session manager");
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        "x-accel-buffering": "no",
+      });
+      const send = (ev: Record<string, unknown>) => res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      send({ type: "state", ...sessions.liveActivity(key) });
+      const onActivity = (k: string, kind: "state" | "output") => {
+        if (k !== key) return;
+        send(kind === "output" ? { type: "output" } : { type: "state", ...sessions.liveActivity(key) });
+      };
+      sessions.on("activity", onActivity);
+      // The log itself, watched while someone looks: an agent writes a message
+      // there well before it says anything about it (Claude: ~0.1s against
+      // ~1-2s for its echo, which waits for the model's first reply).
+      let watcher: fs.FSWatcher | undefined;
+      let watching = "";
+      let debounce: NodeJS.Timeout | undefined;
+      const watchLog = () => {
+        const meta = sessions.getSessionByKey(key)?.meta ?? loadSession(key);
+        if (!meta) return;
+        sessions
+          .transcriptOf(key, meta)
+          .then((file) => {
+            if (closed || !file || file === watching || !fs.existsSync(file)) return;
+            watcher?.close();
+            watching = file;
+            watcher = fs.watch(file, () => {
+              clearTimeout(debounce);
+              debounce = setTimeout(() => send({ type: "output" }), 50);
+            });
+            watcher.on("error", () => {
+              watcher?.close();
+              watcher = undefined;
+              watching = "";
+            });
+          })
+          .catch(() => {});
+      };
+      let closed = false;
+      watchLog();
+      // A new session has no log until its first message: look again as it changes.
+      const onState = (k: string, kind: string) => {
+        if (k === key && kind === "state" && !watching) watchLog();
+      };
+      sessions.on("activity", onState);
+      // Proxies and idle timers drop a silent stream.
+      const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
+      req.on("close", () => {
+        closed = true;
+        sessions.off("activity", onActivity);
+        sessions.off("activity", onState);
+        clearInterval(ping);
+        clearTimeout(debounce);
+        watcher?.close();
+      });
+      return;
+    }
+
+    if (url.pathname === "/api/session/history") {
+      const key = url.searchParams.get("session") || "";
+      const meta = this.sessions?.getSessionByKey(key)?.meta ?? loadSession(key);
+      if (!meta) {
+        res.writeHead(404).end("no such session");
+        return;
+      }
+      const num = (name: string) => {
+        const v = url.searchParams.get(name);
+        const n = v === null ? NaN : Number(v);
+        return Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
+      };
+      const sessions = this.sessions;
+      const transcript = sessions ? sessions.transcriptOf(key, meta) : Promise.resolve("");
+      transcript
+        .then((file) => {
+          const page = readHistoryPage(file, {
+            before: num("before"),
+            limit: Math.min(num("limit") ?? 40, 200),
+          });
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(page));
+        })
+        .catch((err) => {
+          logger.error("failed to read history", { key, err });
+          res.writeHead(500).end("failed to read the transcript");
+        });
+      return;
+    }
+
+    // Open a session that belongs to no chat. Separate from the
     // lifecycle arm below because it takes a body rather than a key, and
     // answers with the key it minted so the page can select it straight away.
     if (url.pathname === "/api/session/create" && req.method === "POST") {
@@ -413,7 +443,7 @@ export class WebServer {
         if (body.length > 64 * 1024) req.destroy();
       });
       req.on("end", () => {
-        let msg: { name?: string; workspace?: string };
+        let msg: { name?: string; workspace?: string; agent?: string };
         try {
           msg = JSON.parse(body || "{}");
         } catch {
@@ -428,6 +458,7 @@ export class WebServer {
           const { key } = this.sessions.createLocalSession({
             name: msg.name,
             workspace: msg.workspace,
+            ...(isAgentKind(msg.agent) ? { agent: msg.agent } : {}),
           });
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ key }));
@@ -439,11 +470,42 @@ export class WebServer {
       return;
     }
 
+    // What the agent is waiting on a person for, oldest first.
+    if (url.pathname === "/api/session/requests") {
+      const key = url.searchParams.get("session") || "";
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ requests: this.sessions?.pendingRequests(key) ?? [] }));
+      return;
+    }
+
+    // Text typed in the page, and answers to requests: the same calls a chat
+    // command makes, so the page needs no rules of its own.
+    const typed =
+      req.method === "POST" ? url.pathname.match(/^\/api\/session\/(send|answer)$/)?.[1] : undefined;
+    if (typed) {
+      readJson(req, res, (msg: { session?: string; text?: string; id?: string; answer?: RequestAnswer }) => {
+        if (!this.sessions) return void res.writeHead(503).end("no session manager");
+        if (!msg.session) return void res.writeHead(400).end("session is required");
+        let ok: boolean;
+        if (typed === "send") {
+          const text = typeof msg.text === "string" ? msg.text.trim() : "";
+          if (!text) return void res.writeHead(400).end("text is required");
+          ok = this.sessions.sendTyped(msg.session, text);
+        } else {
+          if (!msg.id || !isAnswer(msg.answer)) return void res.writeHead(400).end("id and answer are required");
+          ok = this.sessions.answerRequest(msg.session, msg.id, msg.answer);
+        }
+        logger.info("web session input", { kind: typed, key: msg.session, ok });
+        res.writeHead(ok ? 204 : 409).end(ok ? undefined : typed === "send" ? "no such session" : "no longer waiting");
+      });
+      return;
+    }
+
     // Actions on one session, keyed by name. They differ only in which manager
-    // call they make: start brings the pane up (resuming the same Claude
-    // session), stop kills the pane but keeps the record, delete kills it and
+    // call they make: start brings the agent up (resuming the same
+    // conversation), stop ends it but keeps the record, delete ends it and
     // forgets the pairing, rename retitles a local one. None of them touch the
-    // chat, and none delete Claude's own transcript.
+    // chat, and none delete the agent's own record of the conversation.
     const action =
       req.method === "POST"
         ? url.pathname.match(/^\/api\/session\/(start|stop|delete|rename)$/)?.[1]
@@ -505,81 +567,47 @@ export class WebServer {
     res.writeHead(404).end("not found");
   }
 
-  /** Bridge a browser terminal to `tmux attach` for one session. */
-  private attach(ws: WebSocket, key: string): void {
-    const target = TMUX_PREFIX + key;
+  /** Whether a session's agent is up, and what it is doing. */
+  private liveState(key: string): { alive: boolean; activity?: string } {
+    const s = this.sessions?.getSessionByKey(key);
+    if (!s || s.state === "inactive") return { alive: false };
+    return { alive: true, activity: s.state === "starting" ? "starting" : this.sessions!.sessionActivity(key) };
+  }
+}
 
-    const live = ws as WebSocket & { isAlive?: boolean };
-    live.isAlive = true;
-    ws.on("pong", () => (live.isAlive = true));
-
-    // At most one browser per session. Two tabs on the same pane would be two
-    // tmux clients, and tmux would size the window to fit both — so the smaller
-    // tab silently truncates the larger one's output.
-    this.attached.get(key)?.close();
-    this.attached.set(key, ws);
-    let term: pty.IPty;
+/** Read a small JSON body and hand it on; answers 400 itself when it is not JSON. */
+function readJson<T>(req: http.IncomingMessage, res: http.ServerResponse, then: (msg: T) => void): void {
+  let body = "";
+  req.on("data", (c) => {
+    body += c;
+    if (body.length > 256 * 1024) req.destroy();
+  });
+  req.on("end", () => {
+    let msg: T;
     try {
-      term = pty.spawn(
-        "tmux",
-        // -u forces UTF-8 output. A tmux client that believes its terminal is not
-        // UTF-8 renders every wide character as `_` before it ever reaches us —
-        // and launchd starts the daemon with no locale at all, so without this
-        // (and LANG below) every CJK character in a pane arrives as underscores.
-        ["-u", "-L", tmuxLabel(), "attach", "-t", target],
-        {
-          name: "xterm-256color",
-          cols: 120,
-          rows: 30,
-          cwd: process.env.HOME,
-          env: {
-            ...(process.env as Record<string, string>),
-            LANG: process.env.LANG || "en_US.UTF-8",
-          },
-        }
-      );
-    } catch (err) {
-      logger.warn("failed to attach", { key, err });
-      ws.send(`\r\n\x1b[31mfailed to attach to ${target}\x1b[0m\r\n`);
-      ws.close();
+      msg = JSON.parse(body || "{}") as T;
+    } catch {
+      res.writeHead(400).end("bad json");
       return;
     }
+    then(msg);
+  });
+}
 
-    logger.info("browser attached", { key });
-
-    term.onData((d) => {
-      if (ws.readyState === ws.OPEN) ws.send(d);
-    });
-    term.onExit(() => ws.close());
-
-    ws.on("message", (raw) => {
-      let msg: { type?: string; data?: string; cols?: number; rows?: number };
-      try {
-        msg = JSON.parse(raw.toString());
-      } catch {
-        return;
-      }
-      if (msg.type === "resize" && msg.cols && msg.rows) {
-        // The pane must track the browser's viewport or the TUI wraps at the
-        // wrong column.
-        term.resize(msg.cols, msg.rows);
-        return;
-      }
-      if (msg.type === "input" && typeof msg.data === "string") {
-        term.write(msg.data);
-      }
-    });
-
-    ws.on("close", () => {
-      // Detach this client only. `tmux attach` exits on kill; the session and
-      // the Claude process inside it keep running.
-      try {
-        term.kill();
-      } catch {
-        /* already gone */
-      }
-      if (this.attached.get(key) === ws) this.attached.delete(key);
-      logger.info("browser detached", { key });
-    });
-  }
+/** A RequestAnswer from the page, checked for shape. */
+function isAnswer(a: unknown): a is RequestAnswer {
+  if (!a || typeof a !== "object") return false;
+  if ((a as { cancel?: unknown }).cancel === true) return true;
+  const answers = (a as { answers?: unknown }).answers;
+  return (
+    Array.isArray(answers) &&
+    answers.every(
+      (x) =>
+        x &&
+        typeof x === "object" &&
+        (typeof (x as { text?: unknown }).text === "string" ||
+          (Array.isArray((x as { choices?: unknown }).choices) &&
+            (x as { choices: unknown[] }).choices.every((c) => Number.isInteger(c) && (c as number) >= 0)))
+    )
+  );
 }

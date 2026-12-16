@@ -30,7 +30,7 @@ describe("newSessionId", () => {
 
   it("says nothing about the chat it will serve", () => {
     // The whole point of the uuid: a session can be re-pointed at another
-    // channel without its id, directory or tmux name becoming a lie.
+    // channel without its id or directory becoming a lie.
     expect(newSessionId()).toMatch(/^[0-9a-f-]{36}$/);
   });
 });

@@ -47,6 +47,7 @@ function daemonWith(opts: {
         ...(opts.dedicatedThreadRoot ? { threadId: "dedicated", threadRootId: opts.dedicatedThreadRoot } : {}),
       } }),
       takePendingReactions: () => [],
+      noteReply: () => {},
       mayReplyTo: (_k: string, chatId: string) =>
         chatId === "oc_own" || (opts.linked ?? []).includes(chatId),
       inboundChat: (_k: string, id: string) => opts.inbound?.[id],

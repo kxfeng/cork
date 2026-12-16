@@ -96,13 +96,6 @@ describe("SessionManager.updateAllows", () => {
     expect(mgr.sessionExists("lark", "oc_1", "omt_1")).toBe(false);
   });
 
-  it("survives /new", async () => {
-    const { mgr, admitted } = await setup();
-    mgr.updateAllows(msg("oc_1"), ["ou_coko"], [], admitted);
-    mgr.createNewSession("lark", "oc_1");
-    expect(mgr.getAllows("lark", "oc_1")).toEqual(["ou_coko"]);
-  });
-
   it("goes with a forgotten session", async () => {
     const { mgr, admitted } = await setup();
     mgr.updateAllows(msg("oc_1"), ["ou_coko"], [], admitted);
@@ -254,51 +247,50 @@ describe("the role attribute", () => {
 });
 
 describe("the bot's identity", () => {
-  it("reaches the pane quoted, and is left out while unknown", async () => {
+  // What the cork MCP server is started with: it tells the model who it is.
+  async function mcpEnv(identity?: { name: string; openId: string; owner?: { name: string; openId: string } }) {
     const { SessionManager } = await import("../src/session/manager.js");
-    const mgr = new SessionManager({ claude: {} } as never) as any;
-    expect(mgr.identityEnv("lark")).toBe("");
-    mgr.identify = () => ({ name: "Xiao'K", openId: "ou_self" });
-    expect(mgr.identityEnv("lark")).toBe(
-      "CORK_BOT_NAME='Xiao'\\''K' CORK_BOT_OPEN_ID='ou_self' "
-    );
+    const mgr = new SessionManager({ claude: {} } as never);
+    vi.spyOn(mgr, "panePath").mockReturnValue("/usr/bin");
+    if (identity) mgr.identify = () => identity;
+    const meta = { sessionId: "s", channel: "lark", chatId: "oc_1", chatName: "Group", workspace: "/tmp" } as never;
+    return mgr.startOptions("key-1", meta, false).mcp!.env!;
+  }
+  const ids = (env: Record<string, string>) =>
+    Object.fromEntries(Object.entries(env).filter(([k]) => /^CORK_(BOT|OWNER)_/.test(k)));
+
+  it("reaches the session as given, and is left out while unknown", async () => {
+    expect(ids(await mcpEnv())).toEqual({});
+    expect(ids(await mcpEnv({ name: "Xiao'K", openId: "ou_self" }))).toEqual({
+      CORK_BOT_NAME: "Xiao'K",
+      CORK_BOT_OPEN_ID: "ou_self",
+    });
   });
 
   it("carries the primary owner, by name when one is cached", async () => {
-    const { SessionManager } = await import("../src/session/manager.js");
-    const mgr = new SessionManager({ claude: {} } as never) as any;
-    mgr.identify = () => ({
-      name: "CoKo",
-      openId: "ou_self",
-      owner: { name: "O'Brien", openId: "ou_owner" },
+    const env = await mcpEnv({ name: "CoKo", openId: "ou_self", owner: { name: "O'Brien", openId: "ou_owner" } });
+    expect(ids(env)).toEqual({
+      CORK_BOT_NAME: "CoKo",
+      CORK_BOT_OPEN_ID: "ou_self",
+      CORK_OWNER_NAME: "O'Brien",
+      CORK_OWNER_OPEN_ID: "ou_owner",
     });
-    expect(mgr.identityEnv("lark")).toBe(
-      "CORK_BOT_NAME='CoKo' CORK_BOT_OPEN_ID='ou_self' " +
-        "CORK_OWNER_NAME='O'\\''Brien' CORK_OWNER_OPEN_ID='ou_owner' "
-    );
   });
 
   it("passes the owner's id alone rather than an empty name", async () => {
     // Nothing has looked the owner up yet — an id still says who to ask.
-    const { SessionManager } = await import("../src/session/manager.js");
-    const mgr = new SessionManager({ claude: {} } as never) as any;
-    mgr.identify = () => ({
-      name: "CoKo",
-      openId: "ou_self",
-      owner: { name: "", openId: "ou_owner" },
-    });
-    expect(mgr.identityEnv("lark")).toBe(
-      "CORK_BOT_NAME='CoKo' CORK_BOT_OPEN_ID='ou_self' CORK_OWNER_OPEN_ID='ou_owner' "
-    );
+    const env = await mcpEnv({ name: "CoKo", openId: "ou_self", owner: { name: "", openId: "ou_owner" } });
+    expect(ids(env)).toEqual({ CORK_BOT_NAME: "CoKo", CORK_BOT_OPEN_ID: "ou_self", CORK_OWNER_OPEN_ID: "ou_owner" });
   });
 
   it("says nothing about an owner when there is none", async () => {
-    const { SessionManager } = await import("../src/session/manager.js");
-    const mgr = new SessionManager({ claude: {} } as never) as any;
-    mgr.identify = () => ({ name: "CoKo", openId: "ou_self" });
-    expect(mgr.identityEnv("lark")).toBe(
-      "CORK_BOT_NAME='CoKo' CORK_BOT_OPEN_ID='ou_self' "
-    );
+    const env = await mcpEnv({ name: "CoKo", openId: "ou_self" });
+    expect(ids(env)).toEqual({ CORK_BOT_NAME: "CoKo", CORK_BOT_OPEN_ID: "ou_self" });
+  });
+
+  it("says nothing about an owner while the bot's own identity is unknown", async () => {
+    const env = await mcpEnv({ name: "", openId: "", owner: { name: "O", openId: "ou_owner" } });
+    expect(ids(env)).toEqual({});
   });
 });
 

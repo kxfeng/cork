@@ -38,6 +38,7 @@ function daemonWith(sent: Array<{ text: string; opts?: SendReplyOptions }>) {
         meta: { chatId: "oc_1", channel: "lark" },
       }),
       takePendingReactions: () => [],
+      noteReply: () => {},
       inboundChat: () => undefined,
       mayReplyTo: () => false,
     },

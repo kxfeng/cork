@@ -4,18 +4,16 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * A local session is a Claude Code session with no chat behind it, opened from
+ * A local session is an agent session with no chat behind it, opened from
  * the web view. It reuses the whole session machinery — same id shape, same
- * store directory, same tmux name — and what makes it work is everything it
- * opts out of. Those opt-outs are invisible in the happy path and expensive when
- * they regress, so they are what this file pins down:
+ * store directory — and what makes it work is everything it opts out of.
+ * Those opt-outs are invisible in the happy path and expensive when they
+ * regress, so they are what this file pins down:
  *
- * - the chat wiring must not be on its argv. The channel MCP would register a
- *   session nobody can reply to, and the Stop hook would block every turn
- *   demanding a channel reply that cannot come;
- * - it must reach "connected" the moment its pane is up. The normal path waits
- *   for two signals a chat session produces and this one never will — and the
- *   starting timeout would then kill the pane 30s later.
+ * - the chat wiring must not be in its start options. The cork MCP would
+ *   register a session nobody can reply to;
+ * - it must reach "connected" as soon as its agent is up, with no watcher
+ *   waiting on chat replies and no starting timer left behind.
  */
 const WS = "/tmp/cork-local-test-ws";
 
@@ -23,18 +21,15 @@ let dir: string;
 
 async function makeManager() {
   vi.resetModules(); // paths.ts reads CORK_DIR at import time
-  const { SessionManager } = await import("../src/session/manager.js");
-  const mgr = new SessionManager({
+  const { fakeManager } = await import("./helpers/fake-agent.js");
+  const { mgr: m, backend } = fakeManager({
     defaultWorkspace: WS,
     claude: { permissionMode: "default", extraArgs: [] },
-    channels: {},
-  } as never) as any;
-  // Never spawn a real pane; record that we would have.
-  const started: string[] = [];
-  vi.spyOn(mgr, "spawnPane").mockImplementation((k: unknown) => {
-    started.push(k as string);
-  });
-  return { mgr, started };
+  } as never);
+  const mgr = m as any;
+  // Never read PATH from a login shell.
+  vi.spyOn(mgr, "panePath").mockReturnValue(process.env.PATH ?? "");
+  return { mgr, backend };
 }
 
 function savedMeta(key: string): Record<string, unknown> {
@@ -55,7 +50,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe("buildClaudeArgs for a local session", () => {
+describe("startOptions for a local session", () => {
   const localMeta = (over: Record<string, unknown> = {}) => ({
     sessionId: "sid-1",
     channel: "local",
@@ -73,43 +68,39 @@ describe("buildClaudeArgs for a local session", () => {
 
   it("carries none of the chat wiring", async () => {
     const { mgr } = await makeManager();
-    const args = mgr.buildClaudeArgs(localMeta(), false).join(" ");
-    expect(args).not.toContain("--mcp-config");
-    expect(args).not.toContain("--settings");
-    expect(args).not.toContain("--add-dir");
-    expect(args).not.toContain("cork-channel");
-    expect(args).not.toContain("development-channels");
+    const opts = mgr.startOptions("k", localMeta(), false);
+    expect(opts.mcp).toBeUndefined();
+    expect(opts.settingsPath).toBeUndefined();
+    expect(opts.addDirs).toBeUndefined();
+    expect(opts.instructions).toBeUndefined();
   });
 
   it("skips permissions even when the config would not", async () => {
     // permissionMode is "default" above, so a chat session would prompt. There
     // is nowhere for a local session's prompt to be answered from.
     const { mgr } = await makeManager();
-    expect(mgr.buildClaudeArgs(localMeta(), false)).toContain(
-      "--dangerously-skip-permissions"
-    );
+    expect(mgr.startOptions("k", localMeta(), false).permissionMode).toBe("bypassPermissions");
   });
 
   it("resumes by id once one has been started", async () => {
     const { mgr } = await makeManager();
-    expect(mgr.buildClaudeArgs(localMeta(), false).slice(0, 2)).toEqual([
-      "--session-id",
-      "sid-1",
-    ]);
-    expect(mgr.buildClaudeArgs(localMeta(), true).slice(0, 2)).toEqual([
-      "-r",
-      "sid-1",
-    ]);
+    const fresh = mgr.startOptions("k", localMeta(), false);
+    expect(fresh.newId).toBe("sid-1");
+    expect(fresh.resume).toBeUndefined();
+    const resumed = mgr.startOptions("k", localMeta(), true);
+    expect(resumed.resume).toBe("sid-1");
+    expect(resumed.newId).toBeUndefined();
   });
 
   it("still wires a chat session up", async () => {
     // The guard is a branch on one field, so it is worth proving it did not
     // swallow the path every other session takes.
     const { mgr } = await makeManager();
-    const args = mgr.buildClaudeArgs(localMeta({ channel: "lark" }), false).join(" ");
-    expect(args).toContain("--mcp-config");
-    expect(args).toContain("server:cork-channel");
-    expect(args).not.toContain("--dangerously-skip-permissions");
+    const opts = mgr.startOptions("k", localMeta({ channel: "lark" }), false);
+    expect(opts.mcp).toBeDefined();
+    expect(opts.mcp.env.CORK_SESSION_KEY).toBe("k");
+    expect(opts.instructions).toBeTruthy();
+    expect(opts.permissionMode).toBe("default");
   });
 });
 
@@ -133,25 +124,27 @@ describe("renameSessionByKey on a chat session", () => {
 });
 
 describe("createLocalSession", () => {
-  it("is connected as soon as its pane is, with no timer left running", async () => {
-    const { mgr, started } = await makeManager();
+  it("is connected as soon as its agent is, with no timer left running", async () => {
+    const { mgr, backend } = await makeManager();
+    const { settle } = await import("./helpers/fake-agent.js");
 
     const { key } = mgr.createLocalSession({ name: "Scratch" });
+    await settle();
 
     const session = mgr.sessions.get(key);
-    expect(started).toEqual([key]);
+    expect(backend.starts.map((o: { key: string }) => o.key)).toEqual([key]);
     expect(session.state).toBe("connected");
-    // A starting timer would kill this pane 30s later; a transcript watcher
-    // would try to inject over a UDS channel that does not exist.
+    // A starting timer would fail the session 60s later; a watcher would
+    // wait for chat replies that cannot come.
     expect(session.startingTimer).toBeUndefined();
-    expect(session.transcriptWatcher).toBeUndefined();
+    expect(session.watcher).toBeUndefined();
   });
 
   it("keys itself like any other session, under the local channel", async () => {
     const { mgr } = await makeManager();
     const { key, meta } = mgr.createLocalSession({});
     // The id is opaque like every other session's; what marks it local is the
-    // channel in its meta, which is what buildClaudeArgs branches on.
+    // channel in its meta, which is what startOptions branches on.
     expect(key).toMatch(/^[0-9a-f-]{36}$/);
     expect(meta.channel).toBe("local");
     expect(savedMeta(key).channel).toBe("local");
@@ -222,7 +215,7 @@ describe("createLocalSession", () => {
   });
 
   it("strips control characters and caps the length", async () => {
-    // The title reaches a tmux status line and `cork status`; a stray newline
+    // The title reaches `cork status` and the web view; a stray newline
     // there breaks the line it is printed on.
     const { mgr } = await makeManager();
     const { key } = mgr.createLocalSession({});
@@ -235,12 +228,16 @@ describe("createLocalSession", () => {
   });
 
   it("stops and deletes through the same calls every other session uses", async () => {
-    const { mgr } = await makeManager();
-    vi.spyOn(mgr, "killTmux").mockImplementation(() => {});
+    const { mgr, backend } = await makeManager();
+    const { settle } = await import("./helpers/fake-agent.js");
     const { key } = mgr.createLocalSession({});
+    await settle();
+    const agent = backend.sessionFor(key)!;
 
     expect(mgr.stopSessionByKey(key)).toBe(true);
     expect(mgr.sessions.get(key).state).toBe("inactive");
+    await settle();
+    expect(agent.closed).toBe(true);
 
     expect(mgr.forgetSessionByKey(key)).toBe(true);
     expect(mgr.sessions.has(key)).toBe(false);

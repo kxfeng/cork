@@ -1,3 +1,4 @@
+import type { AgentRequest, RequestAnswer } from "../agent/types.js";
 import type {
   Channel,
   IncomingMessage,
@@ -18,6 +19,14 @@ export class MessageRouter implements Dispatcher {
 
   constructor(private config: CorkConfig) {
     this.sessionManager = new SessionManager(config);
+  }
+
+  pendingRequest(sessionKey: string, requestId: string): AgentRequest | null {
+    return this.sessionManager.pendingRequests(sessionKey).find((r) => r.id === requestId) ?? null;
+  }
+
+  answerRequest(sessionKey: string, requestId: string, answer: RequestAnswer): boolean {
+    return this.sessionManager.answerRequest(sessionKey, requestId, answer);
   }
 
   async handleMessage(

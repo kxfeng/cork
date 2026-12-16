@@ -2,12 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { v4 as uuidv4 } from "uuid";
 import { paths } from "../config/paths.js";
+import type { AgentKind } from "../agent/types.js";
 
 /**
  * The channel name for a session that belongs to no chat at all — created from
- * the web view, driven only by typing in the pane. It is spelled as a channel
+ * the web view, driven only by what is typed there. It is spelled as a channel
  * because meta carries one for every session, and doing so means every lookup
- * and tmux name keeps working untouched. There is no adapter by this name,
+ * keeps working untouched. There is no adapter by this name,
  * which is the point: nothing routes to it.
  */
 export const LOCAL_CHANNEL = "local";
@@ -22,7 +23,10 @@ export const LOCAL_CHANNEL = "local";
 export const ARCHIVE_DIR = "archive";
 
 export interface SessionMeta {
+  /** The agent's conversation id: a Claude session id, a Codex thread id. */
   sessionId: string;
+  /** The agent this session runs. Absent ⇒ "claude", as every older record is. */
+  agent?: AgentKind;
   /** Channel this session belongs to (e.g. "lark", "telegram"). Lets the daemon
    * route replies back through the originating channel. Optional for backward
    * compat with pre-multichannel session files (absent ⇒ treat as "lark"). */
@@ -80,8 +84,8 @@ export interface SessionMeta {
    * web and the rest is in cork.log. A record made from a message gets
    * `false`; `/new-chat` sets `true` with `cork session create --ownerNotices
    * true`. Only a chat's own record holds it — a thread follows its chat.
-   * Changed live with `cork session create --ownerNotices`, a running pane's
-   * dialogs included; editing session.json needs a cork restart — a running
+   * Changed live with `cork session create --ownerNotices`, a running agent's
+   * requests included; editing session.json needs a cork restart — a running
    * daemon writes the file back from memory. Was `dialogNotices`; loadSession reads
    * that name too.
    */
@@ -111,8 +115,7 @@ export interface SessionMeta {
  *
  * The id deliberately says nothing about which chat it serves: `channel`,
  * `chatId` and `threadId` live in the meta, so a session can be re-pointed at a
- * different channel later without renaming its directory, its tmux session or
- * its files. (It used to be `<channel>_<chatId>[_<threadId>]`, which baked the
+ * different channel later without renaming its directory or its files. (It used to be `<channel>_<chatId>[_<threadId>]`, which baked the
  * channel into every one of those names — see migrate-sessions for the
  * one-shot conversion.)
  *

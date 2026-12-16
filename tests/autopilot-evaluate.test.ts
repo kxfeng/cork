@@ -49,7 +49,7 @@ async function makeManager() {
     autopilot: { evaluatorModel: "opus" },
     channels: {},
   } as never) as any;
-  // No pane here: the session is "connected" only in the sense this test
+  // No agent here: the session is "connected" only in the sense this test
   // chooses. dispatchSystemMessage needs a connected session in the map.
   mgr.sessions.set(KEY, {
     key: KEY,
@@ -59,7 +59,9 @@ async function makeManager() {
   });
   const sent: string[] = [];
   const notices: string[] = [];
-  mgr.udsServer = { sendToChannel: (_k: string, m: { content: string }) => (sent.push(m.content), true) };
+  vi.spyOn(mgr, "sendToAgent").mockImplementation((_s: unknown, m: any) => {
+    sent.push(m.content);
+  });
   mgr.on("notify", (_k: string, text: string) => notices.push(text));
   mgr.panePath = () => "/usr/bin";
   mgr.ensureConnected = async () => false;
@@ -94,6 +96,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   process.env.HOME = realHome;
   delete process.env.CORK_DIR;
   fs.rmSync(dir, { recursive: true, force: true });
@@ -128,7 +131,8 @@ describe("autopilot done", () => {
     const r = await mgr.runModelCommand(KEY, "  autopilot   done ");
     expect(r.ok).toBe(true);
     expect(loadAutopilot(KEY).evaluatingSince).toBeTruthy();
-    expect(fake.calls).toHaveLength(1);
+    // The transcript is looked up first, so the evaluator starts a tick later.
+    await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
     expect(fake.calls[0]).toMatchObject({ model: "opus", runStartedAt: "2026-01-01T00:00:00.000Z" });
     // Evaluating is a step inside the run; the chat hears endings.
     expect(notices).toEqual([]);
@@ -147,6 +151,7 @@ describe("autopilot done", () => {
     await mgr.runModelCommand(KEY, "autopilot done");
 
     fake.verdict = { ok: false, impossible: false, reason: "C2 not met: no test run recorded", durationMs: 5 };
+    await vi.waitFor(() => expect(fake.release).toBeTypeOf("function"));
     fake.release!();
     await settle();
 
@@ -170,6 +175,7 @@ describe("autopilot done", () => {
     await mgr.runModelCommand(KEY, "autopilot done");
 
     fake.verdict = { ok: true, impossible: false, reason: "all five met", durationMs: 5, costUsd: 0.8, sessionId: "ev-1" };
+    await vi.waitFor(() => expect(fake.release).toBeTypeOf("function"));
     fake.release!();
     await settle();
 
@@ -191,6 +197,7 @@ describe("autopilot done", () => {
     await mgr.runModelCommand(KEY, "autopilot done");
 
     fake.verdict = { ok: false, impossible: true, reason: "C1 contradicts C3\nmore detail", durationMs: 5 };
+    await vi.waitFor(() => expect(fake.release).toBeTypeOf("function"));
     fake.release!();
     await settle();
 
@@ -208,6 +215,7 @@ describe("autopilot done", () => {
     stopAutopilot(KEY, "user-stop");
 
     fake.verdict = { ok: true, impossible: false, reason: "met", durationMs: 5 };
+    await vi.waitFor(() => expect(fake.release).toBeTypeOf("function"));
     fake.release!();
     await settle();
 
@@ -228,6 +236,7 @@ describe("autopilot done", () => {
     saveAutopilot(KEY, { state: "running", startedAt: "2026-01-01T01:00:00.000Z", evaluations: [] });
 
     fake.verdict = { ok: true, impossible: false, reason: "old goal met", durationMs: 5 };
+    await vi.waitFor(() => expect(fake.release).toBeTypeOf("function"));
     fake.release!();
     await settle();
 
@@ -244,6 +253,7 @@ describe("autopilot done", () => {
     await mgr.runModelCommand(KEY, "autopilot done");
     fs.rmSync(autopilotPath(KEY));
 
+    await vi.waitFor(() => expect(fake.release).toBeTypeOf("function"));
     fake.release!();
     await settle();
 
@@ -256,7 +266,7 @@ describe("autopilot done", () => {
     saveAutopilot(KEY, { state: "running", startedAt: "2026-01-01T00:00:00.000Z" });
     await mgr.runModelCommand(KEY, "autopilot done");
 
-    // The pane went away while the evaluator ran.
+    // The agent went away while the evaluator ran.
     mgr.sessions.get(KEY).state = "inactive";
     let reconnect: () => void = () => {};
     mgr.ensureConnected = () =>
@@ -267,6 +277,7 @@ describe("autopilot done", () => {
         };
       });
 
+    await vi.waitFor(() => expect(fake.release).toBeTypeOf("function"));
     fake.release!();
     await settle();
     expect(sent).toEqual([]); // nothing dropped on the floor

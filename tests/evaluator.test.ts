@@ -3,17 +3,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  evaluatorArgs,
   evaluatorEnv,
   evaluatorPrompt,
-  parseVerdict,
+  judgeRequest,
   runEvaluator,
+  verdictFrom,
   EVALUATOR_SYSTEM_PROMPT,
 } from "../src/session/evaluator.js";
+import { ClaudeBackend, claudeJudgeArgs, readClaudeJudge } from "../src/agent/claude.js";
+import { CodexBackend, codexJudgeArgs } from "../src/agent/codex.js";
 
 /**
- * The evaluator is a `claude -p` process; what can be tested without one is
- * how it is called and how its answer is read. The reading matters most: an
+ * The evaluator is a one-shot run of the session's agent (judgeCommand:
+ * `claude -p`, `codex exec`); what can be tested without one is how it is
+ * called and how its answer is read. The reading matters most: an
  * answer cork cannot parse must come back as "not met", never as approval.
  */
 const inputs = {
@@ -27,7 +30,7 @@ const inputs = {
 
 describe("how the evaluator is called", () => {
   it("may read and grep, and nothing else", () => {
-    const args = evaluatorArgs(inputs);
+    const args = claudeJudgeArgs(judgeRequest(inputs));
     const after = (flag: string) => {
       const i = args.indexOf(flag);
       const out: string[] = [];
@@ -46,20 +49,20 @@ describe("how the evaluator is called", () => {
     // Measured: with project settings loaded, a marker planted in
     // <workspace>/CLAUDE.md (or under any --add-dir) was quoted back by the
     // judge; with `--setting-sources user` it was not. The worker has Write.
-    const args = evaluatorArgs(inputs);
+    const args = claudeJudgeArgs(judgeRequest(inputs));
     expect(args[args.indexOf("--setting-sources") + 1]).toBe("user");
     expect(args).toContain("--strict-mcp-config");
     expect(args).not.toContain("--max-budget-usd");
   });
 
   it("is given the session directory and the transcript's directory", () => {
-    const args = evaluatorArgs(inputs);
+    const args = claudeJudgeArgs(judgeRequest(inputs));
     const dirs = args.filter((_, i) => args[i - 1] === "--add-dir");
     expect(dirs).toEqual([inputs.sessionDir, "/home/u/.claude/projects/-work-project"]);
   });
 
   it("asks for JSON against a schema, with the rules as the system prompt", () => {
-    const args = evaluatorArgs(inputs);
+    const args = claudeJudgeArgs(judgeRequest(inputs));
     expect(args[args.indexOf("--output-format") + 1]).toBe("json");
     expect(JSON.parse(args[args.indexOf("--json-schema") + 1]).required).toEqual([
       "ok",
@@ -115,9 +118,10 @@ describe("how the evaluator is called", () => {
 
 describe("reading the verdict", () => {
   const wrap = (o: Record<string, unknown>) => JSON.stringify(o);
+  const parse = (stdout: string, durationMs: number) => verdictFrom(readClaudeJudge(stdout, "", 0), durationMs);
 
   it("takes the structured output", () => {
-    const v = parseVerdict(
+    const v = parse(
       wrap({
         type: "result",
         subtype: "success",
@@ -130,7 +134,7 @@ describe("reading the verdict", () => {
   });
 
   it("keeps the evaluator's session id, so a verdict can be replayed", () => {
-    const v = parseVerdict(
+    const v = parse(
       wrap({ session_id: "abc-123", structured_output: { ok: false, reason: "x", impossible: false } }),
       1
     );
@@ -138,7 +142,7 @@ describe("reading the verdict", () => {
   });
 
   it("falls back to a JSON result string", () => {
-    const v = parseVerdict(
+    const v = parse(
       wrap({ type: "result", result: '{"ok":false,"reason":"C5 not met","impossible":false}' }),
       1
     );
@@ -147,7 +151,7 @@ describe("reading the verdict", () => {
   });
 
   it("reads impossible", () => {
-    const v = parseVerdict(
+    const v = parse(
       wrap({ structured_output: { ok: false, reason: "contradiction", impossible: true } }),
       1
     );
@@ -156,19 +160,19 @@ describe("reading the verdict", () => {
   });
 
   it("never reads a broken answer as approval", () => {
-    expect(parseVerdict("not json at all", 1).ok).toBe(false);
-    expect(parseVerdict(wrap({ subtype: "error_max_turns", result: "ran out" }), 1).ok).toBe(false);
-    expect(parseVerdict(wrap({ structured_output: { ok: "yes" } }), 1).ok).toBe(false);
-    expect(parseVerdict("", 1).reason).toContain("not a JSON object");
+    expect(parse("not json at all", 1).ok).toBe(false);
+    expect(parse(wrap({ subtype: "error_max_turns", result: "ran out" }), 1).ok).toBe(false);
+    expect(parse(wrap({ structured_output: { ok: "yes" } }), 1).ok).toBe(false);
+    expect(parse("", 1).reason).toContain("not a JSON object");
     // JSON, but not an object: must not throw inside the process's close
     // handler, where a throw is uncaught and would take the daemon down.
-    expect(parseVerdict("null", 1).ok).toBe(false);
-    expect(parseVerdict("[1,2]", 1).ok).toBe(false);
-    expect(parseVerdict("42", 1).ok).toBe(false);
+    expect(parse("null", 1).ok).toBe(false);
+    expect(parse("[1,2]", 1).ok).toBe(false);
+    expect(parse("42", 1).ok).toBe(false);
   });
 
   it("carries the failure into the reason, so the worker hears what happened", () => {
-    const v = parseVerdict(wrap({ subtype: "error_during_execution", result: "boom" }), 1);
+    const v = parse(wrap({ subtype: "error_during_execution", result: "boom" }), 1);
     expect(v.reason).toContain("error_during_execution");
     expect(v.reason).toContain("boom");
   });
@@ -187,7 +191,7 @@ describe("running the evaluator", () => {
     return file;
   };
   const run = (claudeBin: string, timeoutMs = 5_000) =>
-    runEvaluator({ ...inputs, workspace: bin, PATH: process.env.PATH ?? "" }, { claudeBin, timeoutMs });
+    runEvaluator({ ...inputs, workspace: bin, PATH: process.env.PATH ?? "" }, new ClaudeBackend({ claudeBin }), { timeoutMs });
 
   beforeAll(() => {
     bin = fs.mkdtempSync(path.join(os.tmpdir(), "cork-evaluator-bin-"));
@@ -244,5 +248,47 @@ describe("running the evaluator", () => {
     const v = await run(nul);
     expect(v.ok).toBe(false);
     expect(v.reason).toContain("not a JSON object");
+  });
+});
+
+describe("the Codex evaluator", () => {
+  const inputs = {
+    workspace: "/ws",
+    sessionDir: "/cork/sessions/k",
+    transcript: "/rollouts/r.jsonl",
+    PATH: "/bin",
+  };
+
+  it("judges in a read-only sandbox, ignores the workspace's AGENTS.md, and writes a schema-bound verdict", async () => {
+    const args = codexJudgeArgs(judgeRequest(inputs), "/t/schema.json", "/t/out.json");
+    expect(args.slice(0, 3)).toEqual(["exec", "--sandbox", "read-only"]);
+    expect(args).toContain("--ephemeral");
+    expect(args.join(" ")).toContain("-c project_doc_max_bytes=0");
+    expect(args.join(" ")).toContain("--output-schema /t/schema.json -o /t/out.json");
+    expect(args).not.toContain("-m");
+    expect(args[args.length - 1]).toContain("Worker transcript (JSONL, large, grep it): /rollouts/r.jsonl");
+  });
+
+  it("passes a configured model", async () => {
+    expect(codexJudgeArgs(judgeRequest({ ...inputs, model: "gpt-x" }), "s", "o").join(" ")).toContain("-m gpt-x");
+  });
+
+  it("reads the verdict from the last message, and never reads garbage as approval", async () => {
+    const answer = (written: string | null) => {
+      const cmd = new CodexBackend({ codexBin: "codex" }).judgeCommand(judgeRequest(inputs));
+      const out = cmd.args[cmd.args.indexOf("-o") + 1];
+      const schema = JSON.parse(fs.readFileSync(cmd.args[cmd.args.indexOf("--output-schema") + 1], "utf8"));
+      expect(schema.additionalProperties).toBe(false);
+      if (written !== null) fs.writeFileSync(out, written);
+      try {
+        return verdictFrom(cmd.answer({ stdout: "", stderr: "boom", code: written === null ? 1 : 0 }), 5);
+      } finally {
+        cmd.cleanup();
+        expect(fs.existsSync(path.dirname(out))).toBe(false);
+      }
+    };
+    expect(answer('{"ok":true,"reason":"all met","impossible":false}')).toMatchObject({ ok: true, reason: "all met" });
+    expect(answer("not json").ok).toBe(false);
+    expect(answer(null)).toMatchObject({ ok: false, reason: expect.stringContaining("boom") });
   });
 });

@@ -306,18 +306,6 @@ export function formatTokens(n: number): string {
   return String(n);
 }
 
-/**
- * Render the model+context summary as `model | used/total | pct%`.
- * Caller prefixes a label (e.g. `Claude context: ` or `📊 Context: `).
- * Falls back to a placeholder when no transcript exists yet.
- */
-export function formatModelContext(usage: TranscriptUsage | null): string {
-  if (!usage) return "(no claude session yet)";
-  const total = contextWindowFor(usage.model);
-  const used = usage.inputTokens + usage.cacheCreationTokens + usage.cacheReadTokens;
-  const pct = total > 0 ? Math.round((used / total) * 100) : 0;
-  return `${formatModelName(usage.model)} | ${formatTokens(used)}/${formatTokens(total)} | ${pct}%`;
-}
 
 /**
  * The newest row `pick` accepts, searching backwards from the end of the
@@ -404,4 +392,23 @@ export function findLastTranscriptRow<T>(
     fs.closeSync(fd);
   }
   return null;
+}
+
+/**
+ * When the session last took part in the conversation: the newest `user` or
+ * `assistant` row with a timestamp — every model output and tool call, every
+ * tool result, message and notification is one. Not the file's mtime: claude
+ * writes bookkeeping rows as it exits (`last-prompt`, `cost-state`,
+ * `bridge-session`…), so a restart that ends an idle session freshens every
+ * live transcript, and every session used to be woken.
+ */
+export function lastConversationAt(workspace: string, sessionId: string): number {
+  return (
+    findLastTranscriptRow(workspace, sessionId, (row) => {
+      const r = row as { type?: unknown; timestamp?: unknown };
+      if (r.type !== "user" && r.type !== "assistant") return null;
+      const at = typeof r.timestamp === "string" ? Date.parse(r.timestamp) : NaN;
+      return Number.isFinite(at) ? at : null;
+    }) ?? 0
+  );
 }

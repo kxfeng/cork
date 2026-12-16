@@ -84,13 +84,17 @@ export class UdsClient extends EventEmitter {
       });
 
       this.socket.on("error", (err) => {
+        const wasOpen = this._connected;
         this._connected = false;
         this.failPending(err);
-        if (!this.socket) {
+        if (!wasOpen) {
+          // Never connected: this attempt failed.
+          this.socket = null;
           reject(err);
-        } else {
-          this.emit("error", err);
+          return;
         }
+        this.emit("error", err);
+        this.emit("disconnected");
       });
     });
   }

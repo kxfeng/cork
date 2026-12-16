@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { SocketModeClient } from "@slack/socket-mode";
 import { WebClient, type ChatPostMessageArguments } from "@slack/web-api";
 import type { SlackChannelConfig } from "../../config/schema.js";
 import { getLogger } from "../../logger.js";
 import { ConnectionWatchdog } from "../watchdog.js";
 import type {
-  Channel, Dispatcher, IncomingMessage, ReplyResult, SendReplyOptions,
+  Channel, CreatedChat, Dispatcher, IncomingMessage, ReplyResult, SendReplyOptions,
 } from "../types.js";
 import { describeSlackFiles, uploadSlackFile, uploadSlackInlineImage } from "./files.js";
 import {
@@ -458,6 +459,38 @@ export class SlackChannel implements Channel {
     return name ?? chatId;
   }
 
+  /**
+   * A private channel named after `title` (see slackChannelName), with
+   * `ownerId` invited. Needs the bot scope groups:write.
+   */
+  async createChat(title: string, ownerId: string): Promise<CreatedChat> {
+    const name = slackChannelName(title);
+    const call = async <T>(what: string, fn: () => Promise<T>): Promise<T> => {
+      try {
+        return await fn();
+      } catch (err) {
+        const code = (err as { data?: { error?: string } }).data?.error;
+        if (code === "name_taken") throw new Error(`a channel named #${name} already exists`);
+        if (code === "missing_scope") throw new Error("the Slack app needs the bot scope groups:write");
+        throw new Error(`${what} failed (${code ?? (err as Error).message})`);
+      }
+    };
+    const { channel } = await call("conversations.create", () =>
+      this.client.conversations.create({ name, is_private: true })
+    );
+    const chatId = channel?.id;
+    if (!chatId || !isSlackChatId(chatId)) throw new Error(`Slack returned no channel id; check whether #${name} exists`);
+    try {
+      await this.client.conversations.invite({ channel: chatId, users: ownerId });
+    } catch (err) {
+      if ((err as { data?: { error?: string } }).data?.error !== "already_in_channel") {
+        throw new Error(`created #${name}, but could not invite you (${(err as { data?: { error?: string } }).data?.error ?? (err as Error).message})`);
+      }
+    }
+    const link = this.teamId ? `[#${name}](https://app.slack.com/client/${this.teamId}/${chatId})` : `#${name}`;
+    return { chatId, chatName: name, link };
+  }
+
   async chatType(chatId: string): Promise<ChatType | undefined> {
     if (!isSlackChatId(chatId)) return undefined;
     const { channel } = await this.client.conversations.info({ channel: chatId });
@@ -468,4 +501,28 @@ export class SlackChannel implements Channel {
   async messageChatId(messageId: string): Promise<string | undefined> {
     return parseSlackMessageId(messageId)?.chatId;
   }
+}
+
+/**
+ * A Slack channel name for a title: lowercase, at most 80 characters of
+ * [a-z0-9_-], prefixed `cork-`. A title with nothing usable (all CJK, say)
+ * becomes `cork-chat-<hash>`; one too long is cut and given a hash, so two
+ * long titles that share a start still get different names.
+ */
+export function slackChannelName(title: string): string {
+  const prefix = "cork-";
+  const max = 80;
+  const slug = title
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/\p{M}+/gu, "")
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "");
+  const rest = slug.startsWith(prefix) ? slug.slice(prefix.length) : slug;
+  const name = prefix + rest;
+  if (rest && name.length <= max) return name;
+  const hash = createHash("sha256").update(title.normalize("NFC")).digest("hex").slice(0, 8);
+  if (!rest) return `${prefix}chat-${hash}`;
+  return `${name.slice(0, max - hash.length - 1).replace(/[-_]+$/g, "")}-${hash}`;
 }

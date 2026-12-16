@@ -6,10 +6,10 @@ import path from "node:path";
 /**
  * prepareSession warms a group ahead of the first message. Two properties are
  * load-bearing: it must be idempotent — a second prepare, or a user message that
- * already started the pane, must never spawn a second Claude — and it must
+ * already started the agent, must never start a second one — and it must
  * persist mentionRequired=false so the new group answers without an @mention.
- * The real tmux spawn (startSession) is stubbed; this is about the meta and the
- * guard, not the pane.
+ * The real agent start (startSession) is stubbed; this is about the meta and the
+ * guard, not the agent.
  */
 const WS = "/tmp/cork-prepare-test-ws";
 
@@ -23,7 +23,7 @@ async function makeManager(defaultMentionRequired?: boolean) {
     claude: { permissionMode: "default", extraArgs: [] },
     channels: { lark: { defaultMentionRequired } },
   } as never) as any;
-  // Stub the real pane spawn — we assert whether it was called, not on tmux.
+  // Stub the real agent start — we assert whether it was called.
   const startSession = vi
     .spyOn(mgr, "startSession")
     .mockImplementation(() => {});

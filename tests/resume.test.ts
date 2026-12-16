@@ -1,24 +1,29 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { describe, it, expect, afterEach, vi } from "vitest";
 
 /**
- * resolveResume decides `claude -r` vs a fresh start. The load-bearing case: a
- * session whose Claude transcript was auto-cleaned (idle past cleanupPeriodDays)
- * must NOT resume into a gone id — that hangs the pane until it times out on
- * every message. It must instead notify the user and start clean under the same
- * id. Tested here without spawning tmux.
+ * Resume or start fresh. The agent says whether a conversation can be picked
+ * up (AgentBackend.canResume); a session whose conversation the agent has
+ * deleted (Claude reaps transcripts idle past cleanupPeriodDays) must not try
+ * to resume into a gone id. It starts a new conversation instead, and the
+ * chat is told when it had spoken in the old one.
  */
-const WS = "/tmp/cork-resume-test-ws";
 
-function meta(over: Record<string, unknown> = {}) {
+vi.hoisted(() => {
+  process.env.CORK_DIR = `${process.env.TMPDIR || "/tmp"}/cork-resume-${process.pid}`;
+});
+
+import fs from "node:fs";
+import { fakeManager, settle } from "./helpers/fake-agent.js";
+import { loadSession, saveSession, type SessionMeta } from "../src/session/store.js";
+
+function meta(over: Partial<SessionMeta> = {}): SessionMeta {
   return {
     sessionId: "old-session-id",
+    channel: "lark",
     chatId: "c1",
-    chatType: "p2p" as const,
+    chatType: "p2p",
     chatName: "Test",
-    workspace: WS,
+    workspace: "/tmp",
     createdAt: "2026-01-01T00:00:00Z",
     lastActiveAt: "2026-01-01T00:00:00Z",
     lastMessagePreview: "",
@@ -28,125 +33,140 @@ function meta(over: Record<string, unknown> = {}) {
   };
 }
 
-let dir: string;
-let manager: { resolveResume(key: string, m: any): boolean } & {
-  on(e: string, cb: (...a: any[]) => void): void;
-};
-
-async function makeManager() {
-  vi.resetModules(); // paths.ts reads CORK_DIR at import time
-  const { SessionManager } = await import("../src/session/manager.js");
-  return new SessionManager({
-    defaultWorkspace: WS,
-    claude: { permissionMode: "default", extraArgs: [] },
-    channels: {},
-  } as never) as never;
+function manager() {
+  const fm = fakeManager();
+  vi.spyOn(fm.mgr, "panePath").mockReturnValue("/usr/bin");
+  const errors: string[] = [];
+  fm.mgr.on("error", (_key: string, msg: string) => errors.push(msg));
+  return { ...fm, errors };
 }
 
-/** Make fs.existsSync answer the transcript probe, delegate everything else. */
-function stubTranscript(exists: boolean) {
-  const real = fs.existsSync.bind(fs);
-  vi.spyOn(fs, "existsSync").mockImplementation((p: fs.PathLike) =>
-    String(p).endsWith(".jsonl") ? exists : real(p)
-  );
-}
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(process.env.CORK_DIR!, { recursive: true, force: true });
+});
 
 describe("resolveResume", () => {
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "cork-resume-"));
-    process.env.CORK_DIR = dir;
-    fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete process.env.CORK_DIR;
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("starts fresh, silently, when no message was ever delivered", async () => {
-    manager = await makeManager();
-    stubTranscript(false);
-
-    const errors: string[] = [];
-    manager.on("error", (_key: string, msg: string) => errors.push(msg));
-
-    // A chat warmed on creation and stopped idle before anyone spoke in it.
-    const m = meta({ claudeSessionStarted: false });
-    expect(manager.resolveResume("k", m)).toBe(false);
-    expect(m.sessionId).toBe("old-session-id"); // untouched
+  it("resumes when the agent can pick the conversation up", () => {
+    const { mgr, errors } = manager();
+    const m = meta();
+    expect(mgr.resolveResume("k", m, () => true)).toBe(true);
+    expect(m.sessionId).toBe("old-session-id");
     expect(errors).toEqual([]);
   });
 
-  it("resumes a transcript even if no delivery was recorded", async () => {
-    manager = await makeManager();
-    stubTranscript(true);
-    // `--session-id` on an id whose transcript exists fails as "already in use".
-    expect(manager.resolveResume("k", meta({ claudeSessionStarted: false }))).toBe(true);
+  it("asks the agent with the id, the workspace and whether anyone ever spoke", () => {
+    const { mgr } = manager();
+    const canResume = vi.fn(() => false);
+    mgr.resolveResume("k", meta({ claudeSessionStarted: false }), canResume);
+    expect(canResume).toHaveBeenCalledWith("old-session-id", "/tmp", false);
   });
 
-  it("resumes when the transcript still exists", async () => {
-    manager = await makeManager();
-    stubTranscript(true);
-    const m = meta();
-    expect(manager.resolveResume("k", m)).toBe(true);
-    expect(m.sessionId).toBe("old-session-id"); // kept
-    expect(m.claudeSessionStarted).toBe(true);
-  });
-
-  it("starts fresh under the same id, and notifies, when the transcript is gone", async () => {
-    manager = await makeManager();
-    stubTranscript(false);
-
-    const errors: string[] = [];
-    manager.on("error", (_key: string, msg: string) => errors.push(msg));
-
-    const m = meta();
-    expect(manager.resolveResume("k", m)).toBe(false);
-    // `--session-id` takes an id with no transcript; a new id would only make
-    // every restart of a never-written-to session mint another one.
+  it("starts fresh, silently, when no message was ever delivered", () => {
+    // A chat warmed on creation and stopped idle before anyone spoke in it.
+    const { mgr, errors } = manager();
+    const m = meta({ claudeSessionStarted: false });
+    expect(mgr.resolveResume("k", m, () => false)).toBe(false);
     expect(m.sessionId).toBe("old-session-id");
+    expect(errors).toEqual([]);
+  });
+
+  it("starts fresh, and tells the chat, when a conversation that was used is gone", () => {
+    const { mgr, errors } = manager();
+    expect(mgr.resolveResume("k", meta(), () => false)).toBe(false);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("was cleaned up");
   });
 
-  it("says nothing for a local session: no chat to tell, and the file is usually just not written yet", async () => {
-    manager = await makeManager();
-    stubTranscript(false);
-
-    const errors: string[] = [];
-    manager.on("error", (_key: string, msg: string) => errors.push(msg));
-
-    const m = meta({ channel: "local" });
-    expect(manager.resolveResume("k", m)).toBe(false);
-    expect(m.sessionId).toBe("old-session-id");
+  it("says nothing for a local session: there is no chat to tell", () => {
+    const { mgr, errors } = manager();
+    expect(mgr.resolveResume("k", meta({ channel: "local" }), () => false)).toBe(false);
     expect(errors).toEqual([]);
   });
 });
 
+describe("starting an agent", () => {
+  it("resumes the recorded conversation", async () => {
+    const { mgr, backend } = manager();
+    saveSession("k", meta());
+    mgr.startSessionByKey("k");
+    await settle();
+    expect(backend.starts).toHaveLength(1);
+    expect(backend.starts[0]).toMatchObject({ resume: "old-session-id" });
+    expect(backend.starts[0].newId).toBeUndefined();
+    expect(mgr.agentOf("k")).toBeDefined();
+  });
+
+  it("starts a conversation under the recorded id when it cannot resume", async () => {
+    const { mgr, backend } = manager();
+    backend.resumable = false;
+    saveSession("k", meta({ claudeSessionStarted: false }));
+    mgr.startSessionByKey("k");
+    await settle();
+    expect(backend.starts[0]).toMatchObject({ newId: "old-session-id" });
+    expect(backend.starts[0].resume).toBeUndefined();
+  });
+
+  it("falls back to a new conversation when the resume itself fails, and says so", async () => {
+    const { mgr, backend, errors } = manager();
+    backend.failNext = new Error("No conversation found with session ID");
+    saveSession("k", meta());
+    mgr.startSessionByKey("k");
+    await settle();
+
+    expect(backend.starts).toHaveLength(2);
+    expect(backend.starts[0].resume).toBe("old-session-id");
+    const fresh = backend.starts[1];
+    expect(fresh.resume).toBeUndefined();
+    expect(fresh.newId).toBeTruthy();
+    expect(fresh.newId).not.toBe("old-session-id");
+    expect(mgr.agentOf("k")).toBeDefined();
+    // The record follows the new conversation.
+    expect(loadSession("k")?.sessionId).toBe(fresh.newId);
+    expect(errors).toEqual(["The previous conversation could not be resumed — continuing in a new one."]);
+  });
+
+  it("falls back without a notice for a local session", async () => {
+    const { mgr, backend, errors } = manager();
+    backend.failNext = new Error("gone");
+    saveSession("k", meta({ channel: "local" }));
+    mgr.startSessionByKey("k");
+    await settle();
+    expect(backend.starts).toHaveLength(2);
+    expect(mgr.agentOf("k")).toBeDefined();
+    expect(errors).toEqual([]);
+  });
+
+  it("gives up, and says why, when a fresh start fails", async () => {
+    const { mgr, backend, errors } = manager();
+    backend.failNext = new Error("claude was not found on PATH");
+    saveSession("k", meta({ claudeSessionStarted: false }));
+    backend.resumable = false;
+    mgr.startSessionByKey("k");
+    await settle();
+    expect(backend.starts).toHaveLength(1);
+    expect(mgr.agentOf("k")).toBeUndefined();
+    expect(errors).toEqual(["Failed to start Claude: claude was not found on PATH"]);
+  });
+});
+
 describe("claudeSessionStarted", () => {
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "cork-resume-"));
-    process.env.CORK_DIR = dir;
-    fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
-  });
+  it("is set by the first delivered message, not by the agent coming up", async () => {
+    const { mgr } = manager();
+    saveSession("k", meta({ claudeSessionStarted: false }));
+    mgr.startSessionByKey("k");
+    await settle();
+    expect(loadSession("k")?.claudeSessionStarted).toBe(false);
 
-  afterEach(() => {
-    delete process.env.CORK_DIR;
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("is set by the first delivered message, not by the pane coming up", async () => {
-    const mgr = (await makeManager()) as any;
-    const session = { key: "k", meta: meta({ claudeSessionStarted: false }), state: "connected" };
-    fs.mkdirSync(path.join(dir, "sessions", "k"), { recursive: true });
-
-    mgr.udsServer = { sendToChannel: () => false };
-    mgr.sendToChannel(session, { content: "hi" });
-    expect(session.meta.claudeSessionStarted).toBe(false);
-
-    mgr.udsServer = { sendToChannel: () => true };
-    mgr.sendToChannel(session, { content: "hi" });
-    expect(session.meta.claudeSessionStarted).toBe(true);
+    await mgr.dispatch({
+      channel: "lark",
+      chatId: "c1",
+      chatType: "p2p",
+      messageId: "om_1",
+      senderId: "ou_1",
+      text: "hi",
+    } as never);
+    await settle();
+    expect(loadSession("k")?.claudeSessionStarted).toBe(true);
   });
 });

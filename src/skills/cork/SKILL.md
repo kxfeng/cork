@@ -86,9 +86,12 @@ Rules that will otherwise bite:
   extension. `deploy.sh` answers `/deploy.sh`, which is not what anyone wants.
 - **Must be executable and not writable by others**, or cork ignores it (it
   runs as the daemon user).
-- **Built-ins win.** `/status`, `/new`, `/workspace`, `/mention-off`,
-  `/mention-on`, `/autopilot` are matched first; a script by those names is dead
-  weight.
+- **Built-ins win**, with one exception. `/status`, `/mention-off`,
+  `/mention-on`, `/pick`, `/model`, `/compact`, `/exit`, `/allow`,
+  `/disallow`, `/autopilot` are matched first; a script by those names is
+  dead weight. `/new` is the exception: a script named `new` replaces the
+  built-in (which creates a group for one task), for an owner who wants their
+  own naming, greeting or setup.
 - **PATH is a snapshot** taken when cork was installed (it lives in the launchd
   plist), not your shell's live PATH. A tool installed later may not be on it —
   prefer absolute paths, or check the plist before assuming.
@@ -104,10 +107,10 @@ Rules that will otherwise bite:
   in that chat (not command it), live without a restart; posts nothing.
 - `cork session create --chat <id> --channel <ch> [--workspace <dir>]
   [--chatName <name>] [--ownerNotices true|false] [--mentionRequired true|false]` — warm
-  a Claude session for a chat. A new group uses the channel's mention default
+  an agent session for a chat. A new group uses the channel's mention default
   when `--mentionRequired` is omitted. By default the name is the chat's title
   and owner notices go to the owner. Pass `--ownerNotices true`
-  only for a chat made for the owner's own work, like `/new-chat`'s; in a chat
+  only for a chat made for the owner's own work, like one made by `/new`; in a chat
   others are in, they expose what you are doing.
 
 Both return immediately; the daemon does the work.

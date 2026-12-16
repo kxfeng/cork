@@ -1,22 +1,24 @@
 # Cork
 
-> Bridge IM chats to Claude Code, one persistent session per chat.
+> Bridge IM chats to coding agents (Claude Code, Codex), one persistent session per chat.
 
-Cork is a macOS/Linux daemon that turns a Lark/Feishu, Telegram, or Slack bot into a remote front‑end for [Claude Code](https://www.anthropic.com/claude-code). Every chat (DM or group) gets its own long‑lived `claude` process running in a `tmux` session, so the conversation survives restarts and you can attach a real terminal whenever you want to look over its shoulder.
+Cork is a macOS/Linux daemon that turns a Lark/Feishu, Telegram, or Slack bot into a remote front‑end for [Claude Code](https://www.anthropic.com/claude-code) or [Codex](https://openai.com/codex). Every chat (DM or group) gets its own long‑lived agent session, so the conversation survives restarts, and the web view shows each conversation and lets you talk to it.
 
 ```
-You ── IM bot ──▶ cork daemon ──▶ tmux ──▶ claude code (per chat)
+You ── IM bot ──▶ cork daemon ──▶ agent session (per chat)
+                                   ├─ Claude Code (Agent SDK → your `claude` CLI)
+                                   └─ Codex (app-server)
 ```
 
 ## Status
 
-Early/personal use. Cork relies on the experimental Claude Code [channel](https://docs.claude.com/en/docs/claude-code/channels) protocol via `--dangerously-load-development-channels`, which may break when channels graduate out of research preview.
+Early/personal use. Claude sessions run your own `claude` CLI through the Agent SDK, so they use whatever that CLI is signed in with. Codex sessions run in Codex's app-server daemon, started if it is not running.
 
 ## Requirements
 
 - **macOS or Linux** — the daemon runs under `launchd` (macOS) or `systemd --user` (Linux; run `loginctl enable-linger $USER` once so it survives logout)
 - **Node.js 22+** and **pnpm**
-- **`tmux`** and the **`claude`** CLI on `PATH` (Claude Code installed and signed in)
+- The **`claude`** CLI on `PATH` (Claude Code installed and signed in), and/or the **`codex`** CLI for Codex sessions
 - A bot on the IM service you want to use
 
 ## Install
@@ -120,7 +122,7 @@ When Cork starts a session in `bypassPermissions` mode, it accepts Claude Code's
 | `cork setup [lark\|telegram\|slack]` | Configure a channel and the default workspace |
 | `cork start` / `stop` / `restart` | Run the daemon under the platform service manager (`--foreground` for debugging) |
 | `cork status` | Daemon state and session count |
-| `cork session list` | Sessions: chat, workspace, Claude context, `tmux attach` command |
+| `cork session list` | Sessions: chat, agent, workspace, context |
 | `cork link` / `unlink` | Let one session answer another chat too, or give that chat its own session back |
 
 ### In‑chat slash commands
@@ -130,31 +132,29 @@ Handled by the daemon, not by Claude, and only for **owners**:
 | Command | Effect |
 | ------- | ------ |
 | `/status` | This chat's session state |
-| `/screen [--text]` | Send the visible tmux pane from this Lark or Slack session. A stopped session stays stopped. |
-| `/new [path]` | Start a fresh Claude session, optionally in another directory |
-| `/model [name\|n]` | List models, or switch this session only |
-| `/compact [instructions]` | Compact the conversation now |
-| `/exit` | End this session's Claude; the next message resumes it |
-| `/pick <n>` / `/pick esc` | Answer a dialog Claude is showing |
+| `/new [claude\|codex] <title>` | Create a new group for one task, with you in it and a session on the default (or named) agent that answers without `@bot`. Lark and Slack (needs the bot scope `groups:write`) |
+| `/model [name\|n] [effort]` | List models, or switch this session's model and/or reasoning effort |
+| `/compact` | Compact the conversation now |
+| `/exit` | End this session's agent; the next message resumes it |
+| `/pick …` | Answer what the agent is asking (a permission, a question): `/pick 2`, `/pick 1,3`, `/pick text …`, `/pick esc`; several questions separated by `;` |
 | `/mention-on` / `/mention-off` | Whether a group needs `@bot` |
 | `/allow @someone` / `/disallow @someone` | Let people or bots talk to the bot in this chat |
 
-People let in by `/allow` or the `allows` config can talk to the bot but not command it; Claude sees them as a `guest` and asks the owner before anything risky. Everyone else is turned away.
-
-In Slack, use `!screen`. Cork renders the visible tmux pane as a color PNG using installed fonts. `--text` returns the visible pane as text.
+People let in by `/allow` or the `allows` config can talk to the bot but not command it; the agent sees them as a `guest` and asks the owner before anything risky. Everyone else is turned away.
 
 ### Your own slash commands
 
-An executable in `~/.cork/commands` becomes a command named after the file — `~/.cork/commands/deploy` answers `/deploy`, runs in the daemon without a model turn, and its stdout is posted back. `chmod +x` and it is live. The `cork` skill injected into every session describes the contract, so asking Claude to write one works.
+An executable in `~/.cork/commands` becomes a command named after the file — `~/.cork/commands/deploy` answers `/deploy`, runs in the daemon without a model turn, and its stdout is posted back. `chmod +x` and it is live. The `cork` skill injected into every session describes the contract, so asking Claude to write one works. Built-in commands win over a script of the same name, except `/new`: a `new` script replaces the built-in.
 
 ## Configuration
 
-State lives under `~/.cork/`: `config.json` (created by `cork setup`), `env` (extra `KEY=VALUE` env vars for every Claude session, read on `cork restart`), `sessions/`, `commands/` and `logs/cork.log`.
+State lives under `~/.cork/`: `config.json` (created by `cork setup`), `env` (extra `KEY=VALUE` env vars for every Claude session, read when a session starts), `sessions/`, `commands/` and `logs/cork.log`.
 
 ```json
 {
   "defaultWorkspace": "~/Workspace",
-  "claude": { "permissionMode": "bypassPermissions", "extraArgs": [], "idleStopHours": 4 },
+  "claude": { "permissionMode": "bypassPermissions", "idleStopHours": 4 },
+  "agent": { "default": "claude", "claude": { "remoteControl": true }, "codex": { "useDaemon": true } },
   "channels": {
     "lark": { "appId": "...", "appSecret": "...", "domain": "feishu", "owners": ["ou_..."], "allows": ["ou_..."] }
   }
@@ -163,6 +163,8 @@ State lives under `~/.cork/`: `config.json` (created by `cork setup`), `env` (ex
 
 - `channels.slack.threadSessions` and `channels.lark.threadSessions` — default to `false`: thread messages share the main chat's session, but the model still sees their thread ID. A plain model reply goes to the main chat; to reply in a thread, quote a message received inside it. Set to `true` to give each thread its own session instead. Changing this setting does not delete or merge existing sessions. Telegram topics are unchanged.
 - `idleStopHours` — stop a session nothing has happened in for this long (`0` never); the next message resumes it.
+- `claude.permissionMode` — applies to every agent. `default` makes the agent ask before acting; the question is posted to chats with owner notices and answered with `/pick` (or in the web view).
+- `agent.default` — the agent new sessions run. `agent.claude.remoteControl` (on by default) makes Claude sessions visible in the Claude apps; `false` turns it off. Cork does not read Claude's own settings, and sets no effort level: the agent's default applies. `agent.codex.useDaemon: false` runs a private Codex app-server instead of Codex's shared daemon.
 - `owners` — may talk to the bot and run its commands. `allows` — may talk to it in every chat (`"*"` for anyone), served only in groups that have an owner in them.
 - `channels.lark.defaultMentionRequired` and `channels.slack.defaultMentionRequired` — set either to `false` to let new group sessions respond without an `@mention`. Each defaults to `true`. Existing sessions keep their saved setting. `cork session create --mentionRequired true|false` overrides the default, and `/mention-on` or `/mention-off` (Slack `!mention-on` or `!mention-off`) changes it for the current chat. Resetting a group with `/new` (Slack `!new`) reapplies the channel default. Threads follow their parent group's mention setting.
 
@@ -170,13 +172,13 @@ Set a default model in `~/.claude/settings.json`, not with `ANTHROPIC_MODEL` in 
 
 ## How it works
 
-Cork connects to Lark and Slack over WebSocket, and to Telegram through the Bot API. Each chat's messages start or resume a `claude` process in its own `tmux` window. Cork's channel MCP server exchanges messages and replies with the daemon over a Unix socket. The full design is in [DESIGN.md](./DESIGN.md).
+Cork connects to Lark and Slack over WebSocket, and to Telegram through the Bot API. Each chat's messages start or resume its agent session — Claude Code through the Agent SDK, or a Codex thread through its app-server — and are sent to it as user messages. The agent replies through cork's MCP server, which reaches the daemon over a Unix socket. The design is in [DESIGN.md](./DESIGN.md) and [docs/AGENT_BACKENDS.md](./docs/AGENT_BACKENDS.md).
 
 ## Troubleshooting
 
 - **No sessions, bot silent** — check `~/.cork/logs/cork.log`; usually a rotated app secret, or the bot is not in the chat.
 - **Silent in a group** — check its mention setting with `/status` (Slack `!status`).
-- **Claude never connects** (`session starting timeout`) — attach the session from `cork session list` and look for a stuck dialog.
+- **The agent never starts** (`did not start within`) — check `~/.cork/logs/cork.log`; usually the `claude` or `codex` CLI is missing from the login shell's `PATH` or not signed in.
 
 ## Development
 
