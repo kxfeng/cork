@@ -85,7 +85,7 @@ describe("formatContext", () => {
 
   it("shows what the agent said, and a placeholder when it said nothing", async () => {
     const { formatContext } = await import("../src/session/status.js");
-    expect(formatContext({ model: "gpt-6.3-astra" })).toBe("gpt-6.3-astra");
+    expect(formatContext({ model: "gpt-6.3-astra" })).toBe("GPT-6.3-Astra");
     expect(formatContext({ contextTokens: 19_527 })).toBe("unknown model | 20K");
     expect(formatContext(undefined)).toBe("(nothing yet)");
   });
@@ -195,5 +195,12 @@ describe("readLatestUsage", () => {
 
   it("returns null when the transcript does not exist", async () => {
     expect(await readLatestUsage(workspace, "never-started")).toBeNull();
+  });
+});
+
+describe("formatModelName for GPT", () => {
+  it("capitalizes each word, GPT in full", () => {
+    expect(formatModelName("gpt-6.3-astra")).toBe("GPT-6.3-Astra");
+    expect(formatModelName("gpt-5-codex")).toBe("GPT-5-Codex");
   });
 });

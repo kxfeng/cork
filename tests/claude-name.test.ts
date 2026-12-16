@@ -16,7 +16,8 @@ async function load() {
   const { LOCAL_CHANNEL } = await import("../src/session/store.js");
   const mgr = new m.SessionManager({
     defaultWorkspace: "/tmp/cork-claude-name-ws",
-    claude: { permissionMode: "default" },
+    claude: {},
+    agent: { claude: { permissionMode: "default" } },
     channels: {},
   } as never);
   vi.spyOn(mgr, "panePath").mockReturnValue("/usr/bin");
@@ -89,11 +90,25 @@ describe("chat and local sessions", () => {
     expect(opts.workspace).toBe("/w/proj");
   });
 
-  it("a chat session bypasses permissions only when the config says so", async () => {
+  it("a chat session starts in its agent's own mode from the cork config, full access unless set", async () => {
     vi.resetModules();
     const m = await import("../src/session/manager.js");
-    const mgr = new m.SessionManager({ defaultWorkspace: "/tmp", claude: { permissionMode: "bypassPermissions" }, channels: {} } as never);
-    vi.spyOn(mgr, "panePath").mockReturnValue("/usr/bin");
-    expect(mgr.startOptions("k", lark("Team"), false).permissionMode).toBe("bypassPermissions");
+    const make = (config: object) => {
+      const mgr = new m.SessionManager({ defaultWorkspace: "/tmp", claude: {}, channels: {}, ...config } as never);
+      vi.spyOn(mgr, "panePath").mockReturnValue("/usr/bin");
+      return (kind: "claude" | "codex") => mgr.startOptions("k", lark("Team"), false, kind).permissionMode;
+    };
+    const unset = make({});
+    expect(unset("claude")).toBe("bypassPermissions");
+    expect(unset("codex")).toBe("fullAccess");
+    const set = make({ agent: { claude: { permissionMode: "plan" }, codex: { permissionMode: "approveForMe" } } });
+    expect(set("claude")).toBe("plan");
+    expect(set("codex")).toBe("approveForMe");
+    // Another agent's mode, or no mode at all, is not guessed at.
+    const wrong = make({ agent: { claude: { permissionMode: "fullAccess" }, codex: { permissionMode: "plan" } } });
+    expect(wrong("claude")).toBe("bypassPermissions");
+    expect(wrong("codex")).toBe("fullAccess");
+    // The setting every agent once shared is no longer read.
+    expect(make({ claude: { permissionMode: "default" } })("claude")).toBe("bypassPermissions");
   });
 });

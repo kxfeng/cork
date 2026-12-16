@@ -105,30 +105,82 @@
         color: var(--dim);
       }
       /* As in Claude's apps: a rounded box over the page, as wide as the
-         conversation above it, not a full-width bar. */
+         conversation above it, with the session's settings under it. */
       #composer {
         background: var(--bg);
-        padding: 4px 18px 18px;
+        padding: 4px 18px 10px;
         display: none;
         justify-content: center;
       }
       #composer.on { display: flex; }
+      .cwrap { flex: 1; max-width: 900px; min-width: 0; }
+      .cbox {
+        border: 1px solid #34343c;
+        border-radius: 16px;
+        background: #26262b;
+        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+      }
+      .cbox:focus-within { border-color: #4a4a55; }
+      .cbox.drop { border-color: #6aa8ff; }
       #msg {
-        flex: 1;
-        max-width: 900px;
+        display: block;
+        width: 100%;
         resize: none;
         min-height: 52px;
         max-height: 40vh;
         padding: 14px 18px;
-        border: 1px solid #34343c;
-        border-radius: 16px;
-        background: #26262b;
+        border: 0;
+        background: transparent;
         color: var(--fg);
         font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-        box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
       }
       #msg::placeholder { color: #7a7a85; }
-      #msg:focus { outline: none; border-color: #4a4a55; }
+      #msg:focus { outline: none; }
+      /* Images to send: thumbnails above the text. */
+      #atts { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px 0; }
+      #atts:empty { display: none; }
+      .att { position: relative; width: 64px; height: 64px; border-radius: 8px; overflow: hidden; border: 1px solid #3a3a44; }
+      .att img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+      #viewer {
+        position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.82);
+        display: flex; align-items: center; justify-content: center; cursor: zoom-out;
+      }
+      #viewer img { max-width: 92vw; max-height: 92vh; border-radius: 6px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
+      .att.up img { opacity: 0.4; }
+      .att button {
+        position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0;
+        border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.65); color: #ddd;
+        font-size: 12px; line-height: 18px; cursor: pointer;
+      }
+      /* Model, effort, permission mode — under the box, right-aligned. */
+      #cbar { display: flex; justify-content: flex-end; gap: 6px; padding: 6px 4px 0; min-height: 26px; }
+      #cbar > button {
+        border: 0; border-radius: 6px; background: transparent;
+        color: #a0a0aa; font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+        padding: 3px 7px; cursor: pointer;
+      }
+      #cbar > button:hover, #cbar > button.open { background: #26262d; color: var(--fg); }
+      #cbar > button .dim { color: #75757f; margin-left: 5px; }
+      #cbar > button:disabled { opacity: 0.5; cursor: default; }
+      /* The pop-up a bar button opens: one list, Claude-style. */
+      #pop {
+        position: fixed; z-index: 30; min-width: 220px; max-width: 340px; padding: 5px;
+        background: var(--panel); border: 1px solid #34343c; border-radius: 10px;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+        font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      }
+      #pop button {
+        display: flex; align-items: center; gap: 10px; width: 100%;
+        border: 0; border-radius: 6px; background: transparent; color: var(--fg);
+        font: inherit; text-align: left; padding: 7px 10px; cursor: pointer;
+      }
+      #pop button:hover { background: #26262d; }
+      #pop button .l { flex: 1; }
+      #pop button small { display: block; color: #8a8a94; font-size: 12px; margin-top: 2px; line-height: 1.35; }
+      #pop button .r { color: #8a8a94; }
+      #pop button .ck { color: #6aa8ff; }
+      #pop hr { border: 0; border-top: 1px solid #34343c; margin: 5px 6px; }
+      #pop .h { color: #8a8a94; font-size: 12px; padding: 6px 10px 4px; }
       #msg:disabled { opacity: 0.45; cursor: not-allowed; }
       #actions { display: flex; gap: 5px; align-items: center; flex: none; }
       .ib {
@@ -171,6 +223,8 @@
         padding: 18px 18px 14px;
         box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
       }
+      /* Session info holds ids and paths: wide enough for a uuid on one line. */
+      .mbox:has(dl.info) { width: min(500px, calc(100vw - 40px)); }
       .mbox h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
       .mbox p { margin: 0 0 16px; font-size: 12px; line-height: 1.65; color: var(--dim); }
       .mbox p b { color: var(--fg); font-weight: 600; }
@@ -283,7 +337,19 @@
       /* What the agent is doing now: under the last message while a turn runs. */
       .working { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); margin: 0 0 18px; }
       .working.waiting { color: #f0b35a; }
-      .working i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+      .working span { flex: none; }
+      .working .doing {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      /* The live line: the end-of-log tool calls while a turn runs. */
+      .cm.tools.live > summary { display: flex; align-items: center; gap: 8px; font-size: 13px; list-style: none; }
+      .cm.tools.live > summary::-webkit-details-marker { display: none; }
+      .cm.tools.live > summary i,
+      .working i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
       .working.waiting i { background: #f0b35a; animation: none; }
       @keyframes pulse { 0%, 100% { opacity: 0.25; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.15); } }
       .cm { margin: 0 0 18px; }
@@ -315,6 +381,8 @@
         background: var(--panel);
       }
       .tc { padding: 8px 12px; }
+      .tc > summary { cursor: pointer; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tc[open] > summary { margin-bottom: 6px; }
       .tc + .tc { border-top: 1px solid var(--line); }
       .tc .n { color: var(--fg); margin-bottom: 4px; }
       .tc .k { margin: 4px 0 2px; }
@@ -460,11 +528,18 @@
       <div id="requests"></div>
       <div id="cerr" hidden></div>
       <div id="composer">
-        <textarea id="msg" rows="1" placeholder="Write a message…"></textarea>
+        <div class="cwrap">
+          <div class="cbox">
+            <div id="atts"></div>
+            <textarea id="msg" rows="1" placeholder="Write a message…"></textarea>
+          </div>
+          <div id="cbar"></div>
+        </div>
       </div>
     </main>
 
     <div id="menu" hidden></div>
+    <div id="pop" hidden></div>
 
     <div id="modal" hidden>
       <div class="mbox" role="dialog" aria-modal="true" aria-labelledby="mtitle">
@@ -524,6 +599,9 @@
 
       function openSession(s) {
         saveDraft();
+        if (current && atts.length) attsBy.set(current, atts);
+        atts = attsBy.get(s.key) ?? [];
+        attsBy.delete(s.key);
         current = s.key;
         $("msg").value = drafts.get(s.key) ?? "";
         sizeComposer();
@@ -537,6 +615,9 @@
         resetRequests();
         live.state = null;
         renderLive();
+        renderAtts();
+        renderSettings(null);
+        loadSettings();
         watchEvents(s.key);
         loadHistory(true);
         loadRequests();
@@ -565,8 +646,12 @@
        * draft stays in the composer and the reason shows briefly above it.
        */
       async function send() {
-        const text = $("msg").value;
+        const typed = $("msg").value;
         const key = current;
+        if (atts.some((a) => !a.path)) return; // still uploading
+        const sent = atts;
+        const images = sent.map((a) => `![](${a.path})`);
+        const text = [...images, typed.trim() ? typed : ""].filter(Boolean).join("\n");
         if (!text.trim() || !key || sending) return;
         sending = true;
         try {
@@ -577,8 +662,13 @@
           });
           if (!r.ok) throw new Error((await r.text().catch(() => "")) || `status ${r.status}`);
           drafts.delete(key);
+          for (const a of sent) URL.revokeObjectURL(a.url);
+          if (atts === sent) {
+            atts = [];
+            renderAtts();
+          } else attsBy.delete(key);
           // Typing may have gone on while the request was out; keep anything new.
-          if (current === key && $("msg").value === text) {
+          if (current === key && $("msg").value === typed) {
             $("msg").value = "";
             sizeComposer();
           }
@@ -594,6 +684,233 @@
         poll();
         // A stopped session is started by the send; let the list catch up.
         if (!sessions.find((s) => s.key === key)?.alive) setTimeout(refresh, 1500);
+      }
+
+      // ---- Images and settings -------------------------------------------------
+
+      /** Images to go with the next message: uploaded to the server, sent as ![](path). */
+      let atts = [];
+      /** Other sessions' images, kept like their typed drafts until they are sent. */
+      const attsBy = new Map();
+
+      function renderAtts() {
+        const box = $("atts");
+        box.innerHTML = "";
+        atts.forEach((a, i) => {
+          const el = document.createElement("div");
+          el.className = "att" + (a.path ? "" : " up");
+          el.innerHTML = `<img alt=""><button type="button" title="Remove">×</button>`;
+          el.querySelector("img").src = a.url;
+          el.querySelector("img").onclick = () => showImage(a.url);
+          el.querySelector("button").onclick = () => {
+            URL.revokeObjectURL(a.url);
+            atts.splice(i, 1);
+            renderAtts();
+          };
+          box.appendChild(el);
+        });
+        sizeComposer();
+      }
+
+      /** An image at full size over the page; a click or Esc closes it. */
+      function showImage(url) {
+        const v = document.createElement("div");
+        v.id = "viewer";
+        v.innerHTML = '<img alt="">';
+        v.querySelector("img").src = url;
+        const close = () => {
+          v.remove();
+          document.removeEventListener("keydown", onKey, true);
+        };
+        const onKey = (e) => {
+          if (e.key !== "Escape") return;
+          e.stopPropagation();
+          close();
+        };
+        v.onclick = close;
+        document.addEventListener("keydown", onKey, true);
+        document.body.appendChild(v);
+      }
+
+      async function addImage(file) {
+        if (!file || !file.type.startsWith("image/")) return;
+        const a = { url: URL.createObjectURL(file), path: null };
+        atts.push(a);
+        renderAtts();
+        try {
+          const r = await api("/api/upload", { method: "POST", headers: { "content-type": file.type }, body: file });
+          if (!r.ok) throw new Error((await r.text().catch(() => "")) || `status ${r.status}`);
+          a.path = (await r.json()).path;
+        } catch (e) {
+          atts = atts.filter((x) => x !== a);
+          URL.revokeObjectURL(a.url);
+          showSendError(`Could not add the image: ${e.message || e}`);
+        }
+        renderAtts();
+      }
+
+      $("msg").addEventListener("paste", (e) => {
+        const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+        if (!files.length) return;
+        e.preventDefault();
+        files.forEach(addImage);
+      });
+      // Images dropped anywhere on the conversation side (not the list) are attached.
+      const cbox = document.querySelector(".cbox");
+      const pane = document.querySelector("main");
+      const hasFiles = (e) => [...(e.dataTransfer?.items || [])].some((i) => i.kind === "file");
+      let dragDepth = 0;
+      pane.addEventListener("dragenter", (e) => {
+        if (!hasFiles(e) || !current) return;
+        dragDepth++;
+        cbox.classList.add("drop");
+      });
+      pane.addEventListener("dragover", (e) => {
+        if (!hasFiles(e) || !current) return;
+        e.preventDefault();
+      });
+      pane.addEventListener("dragleave", () => {
+        if (dragDepth && --dragDepth === 0) cbox.classList.remove("drop");
+      });
+      pane.addEventListener("drop", (e) => {
+        dragDepth = 0;
+        cbox.classList.remove("drop");
+        if (!current) return;
+        const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/"));
+        if (!files.length) return;
+        e.preventDefault();
+        files.forEach(addImage);
+        $("msg").focus();
+      });
+
+      /** The running session's model, effort and permission mode, under the composer. */
+      let settingsKey = null;
+      async function loadSettings() {
+        const key = current;
+        if (!key) return;
+        try {
+          const r = await api(`/api/session/settings?session=${encodeURIComponent(key)}`);
+          if (r.ok && key === current) renderSettings((await r.json()).settings);
+        } catch (e) {
+          console.warn("settings:", e);
+        }
+      }
+
+      let shownSettings = null;
+      function renderSettings(st) {
+        const bar = $("cbar");
+        bar.innerHTML = "";
+        hidePop();
+        settingsKey = st ? current : null;
+        shownSettings = st;
+        if (!st) return;
+        const cap = (e) => e[0].toUpperCase() + e.slice(1);
+        const button = (html, title, open) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.title = title;
+          b.innerHTML = html;
+          b.onclick = (e) => {
+            e.stopPropagation();
+            if (!$("pop").hidden && $("pop").owner === b) return hidePop();
+            open(b);
+          };
+          bar.appendChild(b);
+        };
+        // Model and effort together, as Claude does it.
+        const model = st.models.find((m) => m.id === st.model);
+        if (st.models.length) {
+          button(
+            esc(model?.label || "Model") + (st.effort ? `<span class="dim">${esc(cap(st.effort))}</span>` : ""),
+            "Model and effort",
+            (b) => modelPop(b, st, cap)
+          );
+        }
+        const mode = st.permissionModes.find((m) => m.mode === st.permissionMode);
+        button(esc(mode?.label || st.permissionMode), "Permission mode", (b) =>
+          showPop(b, (add, el) => {
+            const h = el("div");
+            h.className = "h";
+            h.textContent = "Permission mode";
+            for (const m of st.permissionModes)
+              add(m.label, m.mode === st.permissionMode, () => changeSetting({ permissionMode: m.mode }), { hint: m.hint });
+          })
+        );
+      }
+
+      function modelPop(b, st, cap, efforts = false) {
+        showPop(b, (add, el) => {
+          if (efforts) {
+            add("‹ Effort", false, () => modelPop(b, st, cap), { keep: true, cls: "back" });
+            el("hr");
+            for (const e of st.efforts) add(cap(e), e === st.effort, () => changeSetting({ effort: e }));
+            return;
+          }
+          for (const m of st.models) add(m.label, m.id === st.model, () => changeSetting({ model: m.id }));
+          if (st.efforts.length) {
+            el("hr");
+            add("Effort", false, () => modelPop(b, st, cap, true), { keep: true, right: `${st.effort ? cap(st.effort) : "Default"} ›` });
+          }
+        });
+      }
+
+      /** A list above `anchor`; `fill(add, el)` builds it. A row closes it unless `keep`. */
+      function showPop(anchor, fill) {
+        const pop = $("pop");
+        pop.innerHTML = "";
+        const el = (tag) => pop.appendChild(document.createElement(tag));
+        const add = (label, checked, onclick, o = {}) => {
+          const r = el("button");
+          r.type = "button";
+          r.innerHTML =
+            `<span class="l">${esc(label)}${o.hint ? `<small>${esc(o.hint)}</small>` : ""}</span>` +
+            (checked ? '<span class="ck">✓</span>' : o.right ? `<span class="r">${esc(o.right)}</span>` : "");
+          r.onclick = (e) => {
+            e.stopPropagation();
+            if (!o.keep) hidePop();
+            if (!checked) onclick();
+          };
+        };
+        fill(add, el);
+        pop.owner = anchor;
+        for (const x of $("cbar").children) x.classList.toggle("open", x === anchor);
+        pop.hidden = false;
+        const a = anchor.getBoundingClientRect();
+        const w = pop.offsetWidth;
+        pop.style.left = `${Math.max(8, Math.min(a.right - w, innerWidth - w - 8))}px`;
+        pop.style.top = `${Math.max(8, a.top - pop.offsetHeight - 6)}px`;
+      }
+      function hidePop() {
+        $("pop").hidden = true;
+        $("pop").owner = null;
+        for (const x of $("cbar").children) x.classList.remove("open");
+      }
+      document.addEventListener("click", (e) => {
+        if (!$("pop").hidden && !$("pop").contains(e.target)) hidePop();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") hidePop();
+      });
+
+      async function changeSetting(change) {
+        const key = current;
+        if (!key) return;
+        hidePop();
+        for (const el of $("cbar").querySelectorAll("button")) el.disabled = true;
+        try {
+          const r = await api("/api/session/settings", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ session: key, ...change }),
+          });
+          if (!r.ok) throw new Error((await r.text().catch(() => "")) || `status ${r.status}`);
+          const body = await r.json();
+          if (body.error) showSendError(body.error);
+          if (key === current) renderSettings(body.settings);
+        } catch (e) {
+          showSendError(`Could not change it: ${e.message || e}`);
+          loadSettings();
+        }
       }
 
       let errTimer = null;
@@ -1143,15 +1460,24 @@
         return m ? `${m[1]}: ${m[2]}` : n;
       };
 
+      /** What a call did, in one line: its description, else the tool and what it acted on. */
+      function toolLine(t) {
+        const input = t.input || {};
+        if (typeof input.description === "string" && input.description.trim()) return input.description.trim();
+        const target = ["command", "file_path", "path", "url", "pattern", "query", "files"].map((k) => input[k]).find((v) => typeof v === "string" && v);
+        return target ? `${toolName(t.name)}: ${target}` : toolName(t.name);
+      }
+
+      /** One line per call, as in Claude's apps; opened, the call's full input. */
       function toolCallEl(t) {
-        const el = document.createElement("div");
+        const el = document.createElement("details");
         el.className = "tc";
         const time = fmtTime(t.ts);
         if (time) el.title = time;
         const rows = Object.entries(t.input || {})
           .map(([k, v]) => `<div class="k">${esc(k)}</div><pre>${esc(v)}</pre>`)
           .join("");
-        el.innerHTML = `<div class="n">${esc(toolName(t.name))}</div>${rows}`;
+        el.innerHTML = `<summary>${esc(toolLine(t))}</summary><div class="n">${esc(toolName(t.name))}</div>${rows}`;
         return el;
       }
 
@@ -1310,6 +1636,7 @@
         $("newer").hidden = true;
         log.innerHTML = "";
         placePage(page);
+        renderLive();
         if (opened.size) {
           for (const el of log.querySelectorAll("details.tools")) if (opened.has(groupId(el))) el.open = true;
           stickToBottom();
@@ -1522,17 +1849,31 @@
       function renderLive() {
         const box = $("live");
         const bottom = atBottom();
-        let html = "";
         const st = live.state?.state;
-        if (st === "busy" || st === "starting") {
-          html += `<div class="working"><i></i>${st === "starting" ? "Starting…" : "Working…"}</div>`;
-        } else if (st === "waiting") {
-          html += `<div class="working waiting"><i></i>Needs answer</div>`;
+        const running = st === "busy" || st === "starting";
+        const label = st === "starting" ? "Starting…" : live.state?.doing ? `${live.state.doing}…` : "Thinking…";
+        // As in Claude's apps: while a turn runs, the tool calls at the end of
+        // the log are one live line naming what it is on, still opening onto
+        // the calls; once text follows or the turn ends it reads "Used …" again.
+        const log = $("chatlog");
+        const last = log.lastElementChild;
+        const group = running && last?.classList.contains("tools") ? last : null;
+        for (const el of log.querySelectorAll(".cm.tools.live")) {
+          if (el === group) continue;
+          el.classList.remove("live");
+          labelToolGroup(el);
         }
-        if (box.innerHTML !== html) {
-          box.innerHTML = html;
-          if (bottom) stickToBottom();
+        if (group) {
+          group.classList.add("live");
+          const summary = group.querySelector("summary");
+          const html = `<i></i><span class="doing">${esc(label)}</span>`;
+          if (summary.innerHTML !== html) summary.innerHTML = html;
         }
+        let html = "";
+        if (running && !group) html = `<div class="working"><i></i><span class="doing">${esc(label)}</span></div>`;
+        else if (st === "waiting") html = `<div class="working waiting"><i></i>Needs answer</div>`;
+        if (box.innerHTML !== html) box.innerHTML = html;
+        if (bottom) stickToBottom();
       }
 
       /** Follow the session's event stream; reconnects while it is the open one. */
@@ -1588,6 +1929,8 @@
             });
             const s = sessions.find((x) => x.key === current);
             if (s && s.alive !== (ev.state !== "off")) refresh();
+            // Up, down, or a turn ended (a /model from a chat may have changed things).
+            loadSettings();
           } else {
             live.state = ev;
             renderLive();

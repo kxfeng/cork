@@ -310,4 +310,34 @@ describe("live activity, for the web view", () => {
     expect(seen).toEqual(["state", "output", "output", "state"]);
     expect(mgr.liveActivity("nope")).toEqual({ state: "off" });
   });
+
+  it("names the tool call a running turn is on, until its next text or the turn's end", async () => {
+    const { mgr, key, agent } = await running();
+    await agent.send("work");
+    agent.emit("toolUse", "Bash", { command: "npm test" });
+    expect(mgr.liveActivity(key)).toEqual({ state: "busy", doing: "Bash: npm test" });
+    agent.emit("text", "done with that");
+    expect(mgr.liveActivity(key)).toEqual({ state: "busy" });
+    agent.emit("toolUse", "Bash", { command: "npx tsc", description: "Typecheck" });
+    expect(mgr.liveActivity(key).doing).toBe("Typecheck");
+    agent.emit("toolUse", "mcp__cork-channel__reply", { text: "a long reply" });
+    expect(mgr.liveActivity(key).doing).toBe("reply");
+    agent.emit("toolUse", "Read", { file_path: "/a/b.ts" });
+    expect(mgr.liveActivity(key).doing).toBe("Read: /a/b.ts");
+    agent.emit("turnCompleted", { outcome: "done" });
+    expect(mgr.liveActivity(key).doing).toBeUndefined();
+  });
+});
+
+describe("the web view's settings", () => {
+  it("are the running session's models, effort and permission mode; none when it is not running", async () => {
+    const { mgr, key, agent } = await running();
+    agent.effort = "high";
+    const st = await mgr.sessionSettings(key);
+    expect(st).toMatchObject({ model: "opus-5", efforts: ["low", "medium", "high"], effort: "high", permissionMode: "default" });
+    expect(st!.models.map((m) => m.id)).toEqual(["opus-5", "fable-5.1", "sonnet-5", "sonnet-5-1m"]);
+    expect(await mgr.setPermissionMode(key, "plan")).toEqual({ ok: true });
+    expect(agent.currentPermissionMode()).toBe("plan");
+    expect(await mgr.sessionSettings("nope")).toBeNull();
+  });
 });

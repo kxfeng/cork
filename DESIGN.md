@@ -254,7 +254,7 @@ An MCP server (`src/channel-mcp/server.ts`) that every chat session's agent runs
 - `CORK_BOT_NAME` / `CORK_BOT_OPEN_ID` — this bot's own name and open id, written into the instructions ("You are XiaoK on Lark, open id ou_…") so the model can tell which @ is aimed at it. Omitted while the id is unknown
 - `CORK_OWNER_OPEN_ID` / `CORK_OWNER_NAME` — the primary owner, named in the instructions
 
-**The web view** reads each conversation from the agent's own log (`conversationInfo().transcript`: Claude's transcript, Codex's rollout) and nothing else — cork keeps no copy. `/api/session/events` keeps an open page current: it streams what the agent is doing (`liveActivity`: off / starting / idle / busy / waiting — drawn as Working… or Needs answer under the log) and when the log grew, from the agent's events (a message taken in, text, a tool call; Claude with `--replay-user-messages`, Codex's `turn/started` and `userMessage` items) and from watching the log file itself, which an agent writes before it says anything (Claude: ~0.1s against ~1–2s for its echo). The page then re-reads the log; a 3-second poll stands in while the stream is down. A message sent while a turn runs and taken into it is a `queued_command` attachment row in Claude's transcript, and shows as the message it is.
+**The web view** reads each conversation from the agent's own log (`conversationInfo().transcript`: Claude's transcript, Codex's rollout) and nothing else — cork keeps no copy. What a row of that log shows is the backend's to say (`AgentBackend.historyItems`); the web view only pages through the file. `/api/session/events` keeps an open page current: it streams what the agent is doing (`liveActivity`: off / starting / idle / busy / waiting — drawn as Working… or Needs answer under the log) and when the log grew, from the agent's events (a message taken in, text, a tool call; Claude with `--replay-user-messages`, Codex's `turn/started` and `userMessage` items) and from watching the log file itself, which an agent writes before it says anything (Claude: ~0.1s against ~1–2s for its echo). The page then re-reads the log; a 3-second poll stands in while the stream is down. A message sent while a turn runs and taken into it is a `queued_command` attachment row in Claude's transcript, and shows as the message it is.
 
 **How messages arrive:** cork sends each chat message to the agent as a user turn, wrapped in `<channel source="cork-channel" …>` (`channelTag` in `session/manager.ts`). Messages cork injects itself — watcher reminders, autopilot nudges, verdicts, the restart wake-up — arrive the same way. Text typed in the web view is sent as typed, without the tag.
 
@@ -276,7 +276,7 @@ Cork drives agents through a structured protocol, not a terminal. Each agent pro
 - **codex** (`src/agent/codex.ts`, `rpc.ts`): Codex's managed app-server daemon (started with `codex app-server daemon start` when not running), or a private `codex app-server` over stdio with `agent.codex.useDaemon: false`. One thread per cork session; after a disconnect cork reconnects and resumes each bound thread.
 - **Requests.** Every prompt that needs a person — a permission, a question, a plan approval — is an `AgentRequest` (title, detail, questions with numbered options, multi-select, free text). It is posted to the chat where owner notices go (§7.3 `ownerNotices`) and answered with `/pick` (§5) or from the web view; both end at `SessionManager.answerRequest`. The agent waits without a timeout; a request answered or withdrawn elsewhere just stops being pending.
 - **Resume.** `resolveResume` asks the backend whether the conversation still exists: Claude by its transcript file (`~/.claude/projects/<slug>/<id>.jsonl`), Codex by whether the session ever received a message (`claudeSessionStarted`). When a conversation that was spoken in is gone — Claude Code reaps transcripts after `cleanupPeriodDays` — a new one starts and a chat session is told its context is gone. A chat warmed and never spoken in, or a local session, is not told.
-- **Permissions.** `claude.permissionMode` applies to both agents (`bypassPermissions` → Codex `approvalPolicy: never`, `danger-full-access`); a local session always runs with permissions bypassed. Cork's own tools never ask.
+- **Permissions.** Cork has no permission modes of its own: each backend lists its agent's (`AgentBackend.permissionModes` — id, label, hint) and names the one in which nothing asks (`fullAccessMode`). `agent.<kind>.permissionMode` holds one of those ids and sets the agent's starting mode; unset, or not one of the agent's modes (logged as an error), it is the full-access mode. Claude's ids are the Agent SDK's (`auto`, `default`, `acceptEdits`, `plan`, `bypassPermissions`), passed through. Codex has no single setting, so its ids are cork's, after its apps' names, and `codexPolicy` turns each into the app-server's three: `fullAccess` → `approvalPolicy: never`, `danger-full-access`; `approveForMe` → `on-request` with `approvalsReviewer: auto_review`; `askForApproval` → `on-request`, reviewer `user` (both `workspace-write`). A local session always runs with full access. Cork's own tools never ask (Claude `allowedTools`, Codex `default_tools_approval_mode`).
 - **Watching a turn** (`session/watcher.ts`, one per chat session, driven by the agent's events): a turn that took a chat message and ended without a reply gets one reminder, then its acks come off — "replied" is what the daemon saw arrive on the socket, so it holds for any agent. A turn the agent reports as cut off (`cutOff`) is retried with backoff (10 s doubling to 5 min) unless a real message comes first. The same watcher runs autopilot (§7.5).
 
 Migration: a leftover tmux server (`tmux -L cork`) from an older cork is ended on `cork start` (`reapLegacyTmux`); each session resumes under its backend on its next message.
@@ -597,15 +597,14 @@ Sender names are resolved via Lark API for users, bot name for self, "Bot" for o
 {
   "defaultWorkspace": "~/Workspace",
   "claude": {
-    "permissionMode": "bypassPermissions",
     "autoCompactPercent": 75,
     "contextWindow": 0,
     "idleStopHours": 4
   },
   "agent": {
     "default": "claude",
-    "claude": { "remoteControl": true },
-    "codex": { "useDaemon": true }
+    "claude": { "remoteControl": true, "permissionMode": "bypassPermissions" },
+    "codex": { "useDaemon": true, "permissionMode": "fullAccess" }
   },
   "autopilot": {
     "evaluatorModel": "opus"
@@ -624,7 +623,7 @@ Sender names are resolved via Lark API for users, bot name for self, "Bot" for o
 }
 ```
 
-- `claude` — settings for every agent, named for the configs that already exist. `permissionMode` applies to Claude and Codex alike. `autoCompactPercent` — compact at this share of the window, for every session (passed to Claude as `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`; autopilot's warning goes a few points below it); `contextWindow` is an optional override, normally read from the model id. `idleStopHours` — stop an agent nobody has used for this long (§2.2); 0 turns it off. `extraArgs` is ignored: sessions are not started from a command line.
+- `claude` — settings for every agent, named for the configs that already exist. `autoCompactPercent` — compact at this share of the window, for every session (passed to Claude as `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`; autopilot's warning goes a few points below it); `contextWindow` is an optional override, normally read from the model id. `idleStopHours` — stop an agent nobody has used for this long (§2.2); 0 turns it off. `extraArgs` is ignored: sessions are not started from a command line.
 - `agent` — `default` is the agent a new session runs (`claude` when absent); `claude.remoteControl` (on unless `false`) makes every Claude session visible in the Claude apps; `codex.useDaemon` (default true) runs threads in Codex's shared app-server daemon, `false` a private app-server for cork.
 - `autopilot.evaluatorModel` — the model that judges a Claude session's autopilot run when the model says it is done (§7.5). Any id or alias `claude --model` takes; `opus` by default. `autopilot.codexEvaluatorModel` does the same for a Codex session; Codex's default when unset.
 - `domain` — `feishu` or `lark`, auto-detected by setup.
@@ -896,6 +895,9 @@ cork/
 │   │   ├── index.ts              # AgentBackends: one backend per agent kind, made on first use
 │   │   ├── claude.ts             # Claude Code through @anthropic-ai/claude-agent-sdk
 │   │   ├── codex.ts              # Codex through app-server
+│   │   ├── history.ts            # HistoryItem: a conversation as cork shows it, and what backends share to read one
+│   │   ├── claude-history.ts     # A Claude transcript row as history items
+│   │   ├── codex-history.ts      # A Codex rollout row as history items
 │   │   ├── rpc.ts                # JSON-RPC to Codex app-server (daemon socket or stdio)
 │   │   └── pending.ts            # Pending requests and the input queue, shared by backends
 │   ├── commands/
@@ -930,7 +932,7 @@ cork/
 │   │   └── pre-compact-hook.ts   # PreCompact hook for Claude sessions (§7.5)
 │   ├── web/
 │   │   ├── server.ts             # Web view: sessions, history, live events, send, requests, answers
-│   │   ├── history.ts            # Conversation from a Claude transcript or Codex rollout
+│   │   ├── history.ts            # Pages backwards through a conversation log, rows read by the backend
 │   │   └── public/index.html     # The page
 │   ├── channels/
 │   │   ├── types.ts              # Channel, Dispatcher, IncomingMessage, DispatchResult interfaces
@@ -997,7 +999,7 @@ Pure logic modules tested in isolation with vitest. Anything that needs an agent
 | `store.test.ts` | `store.ts` | Session CRUD, listing, sessionKey generation |
 | `watcher.test.ts` | `watcher.ts` | Reply reminder, cut-off retry, errors that need a person, compaction, context pressure, stalls, restarts |
 | `requests.test.ts` | `requests.ts` | Request text, `/pick` parsing, answers |
-| `web-history.test.ts` | `web/history.ts` | Claude transcript and Codex rollout rows as chat items |
+| `web-history.test.ts` | `web/history.ts`, `agent/*-history.ts` | Paging a log; Claude transcript and Codex rollout rows as history items |
 
 ### 10.2 Integration Tests
 

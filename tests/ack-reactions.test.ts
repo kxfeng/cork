@@ -22,7 +22,7 @@ import { SessionManager } from "../src/session/manager.js";
 function managerWith(sessions: Array<{ key: string; chatId: string }>): SessionManager {
   const mgr = new SessionManager({
     defaultWorkspace: "/tmp",
-    claude: { permissionMode: "bypassPermissions", extraArgs: [], autoCompactPercent: 75 },
+    claude: { extraArgs: [], autoCompactPercent: 75 },
     channels: {},
   } as never);
   for (const s of sessions) {

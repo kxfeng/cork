@@ -2,6 +2,7 @@
  * The interface every agent backend implements. Cork's sessions, commands,
  * dialogs and autopilot talk only to this; see docs/AGENT_BACKENDS.md.
  */
+import type { HistoryItem } from "./history.js";
 import { EventEmitter } from "node:events";
 
 /**
@@ -22,7 +23,19 @@ export const AGENTS: Record<AgentKind, { name: string; bin: string }> = {
   codex: { name: "Codex", bin: "codex" },
 };
 
-export type PermissionMode = "default" | "acceptEdits" | "plan" | "bypassPermissions";
+/**
+ * How much the agent may do without asking, as one of that agent's own modes
+ * (AgentBackend.permissionModes): cork has no names of its own for them, and
+ * one agent's mode means nothing to another.
+ */
+export type PermissionMode = string;
+
+/** One of an agent's permission modes: its id (what the config holds) and how the agent's own UI names it. */
+export interface PermissionModeInfo {
+  mode: PermissionMode;
+  label: string;
+  hint?: string;
+}
 
 /** A reasoning effort as the agent names it ("low", "high", …); each model says which it takes. */
 export type EffortLevel = string;
@@ -156,6 +169,8 @@ export interface AgentCapabilities {
   remote: boolean;
   effort: boolean;
   steer: boolean;
+  /** The backend's permissionModes. */
+  permissionModes: PermissionModeInfo[];
 }
 
 /** A running conversation. */
@@ -172,6 +187,8 @@ export abstract class AgentSession extends EventEmitter<AgentSessionEvents> {
   abstract setModel(model: string): Promise<void>;
   abstract setEffort(level: EffortLevel): Promise<void>;
   abstract setPermissionMode(mode: PermissionMode): Promise<void>;
+  /** The mode the session runs in: what it started with, or was last set to. */
+  abstract currentPermissionMode(): PermissionMode;
   abstract compact(): Promise<void>;
   /** Answer a pending request. False when it is no longer pending. */
   abstract answer(id: string, answer: RequestAnswer): boolean;
@@ -257,6 +274,15 @@ export interface AgentBackend {
    * agent without starting it. Absent fields are not known.
    */
   conversationInfo(id: string, workspace: string): Promise<ConversationInfo>;
+  /** The agent's permission modes, in its own words and order. */
+  readonly permissionModes: PermissionModeInfo[];
+  /**
+   * The mode in which nothing asks: what a session starts in unless the config
+   * names another, and what a local session always runs in.
+   */
+  readonly fullAccessMode: PermissionMode;
+  /** What one row (a parsed JSON line) of a conversation's log shows; none for a row that shows nothing. */
+  historyItems(row: Record<string, unknown>): HistoryItem[];
   /** The CLI run that answers a JudgeRequest. */
   judgeCommand(req: JudgeRequest): JudgeCommand;
   /** Release shared resources (a Codex connection). */

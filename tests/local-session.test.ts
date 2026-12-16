@@ -24,7 +24,8 @@ async function makeManager() {
   const { fakeManager } = await import("./helpers/fake-agent.js");
   const { mgr: m, backend } = fakeManager({
     defaultWorkspace: WS,
-    claude: { permissionMode: "default", extraArgs: [] },
+    claude: { extraArgs: [] },
+    agent: { claude: { permissionMode: "default" } },
   } as never);
   const mgr = m as any;
   // Never read PATH from a login shell.

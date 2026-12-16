@@ -1,3 +1,4 @@
+import { claudeHistoryItems } from "../../src/agent/claude-history.js";
 import {
   AgentSession,
   type AgentBackend,
@@ -21,8 +22,19 @@ import { SessionManager } from "../../src/session/manager.js";
 import type { CorkConfig } from "../../src/config/schema.js";
 
 /** An agent that records what it is sent and lets a test raise its events. */
+export const FAKE_PERMISSION_MODES = [
+  { mode: "default", label: "Manual" },
+  { mode: "plan", label: "Plan" },
+  { mode: "bypassPermissions", label: "Bypass permissions" },
+];
+
 export class FakeSession extends AgentSession {
-  readonly capabilities: AgentCapabilities = { remote: false, effort: true, steer: false };
+  readonly capabilities: AgentCapabilities = {
+    remote: false,
+    effort: true,
+    steer: false,
+    permissionModes: FAKE_PERMISSION_MODES,
+  };
   sent: string[] = [];
   closed = false;
   model: string | null = "fake-model";
@@ -82,7 +94,13 @@ export class FakeSession extends AgentSession {
   async currentEffort(): Promise<EffortLevel | null> {
     return this.effort;
   }
-  async setPermissionMode(_mode: PermissionMode): Promise<void> {}
+  mode: PermissionMode = "default";
+  async setPermissionMode(mode: PermissionMode): Promise<void> {
+    this.mode = mode;
+  }
+  currentPermissionMode(): PermissionMode {
+    return this.mode;
+  }
   async compact(): Promise<void> {
     this.compacts++;
   }
@@ -164,6 +182,10 @@ export class FakeBackend implements AgentBackend {
   /** What judgeCommand runs; a test sets the answer it reads back. */
   judgeAnswer: JudgeAnswer = { json: { ok: false, reason: "fake", impossible: false } };
   judgeRequests: JudgeRequest[] = [];
+  readonly permissionModes = FAKE_PERMISSION_MODES;
+  readonly fullAccessMode = "bypassPermissions";
+  historyItems = claudeHistoryItems;
+
   judgeCommand(req: JudgeRequest): JudgeCommand {
     this.judgeRequests.push(req);
     return { bin: "true", args: [], answer: () => this.judgeAnswer, cleanup: () => {} };

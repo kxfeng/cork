@@ -1,3 +1,4 @@
+import type { HistoryItem } from "../agent/history.js";
 import { v4 as uuidv4 } from "uuid";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +17,7 @@ import {
   type SessionMeta,
 } from "./store.js";
 import { resolveWorkspacePath } from "../config/loader.js";
-import { transcriptPath, lastConversationAt } from "./transcript.js";
+import { transcriptPath, lastConversationAt, formatModelName } from "./transcript.js";
 import { checkLink, checkUnlink, type LinkCheck, type LinkRecord } from "./links.js";
 import type { CorkConfig } from "../config/schema.js";
 import type { AllowsChange, IncomingMessage, MentionRef } from "../channels/types.js";
@@ -45,6 +46,8 @@ import {
   type AgentRequest,
   type AgentSession,
   type ModelInfo,
+  type PermissionMode,
+  type PermissionModeInfo,
   type RequestAnswer,
   type StartOptions,
   shownModels,
@@ -259,6 +262,8 @@ interface ActiveSession {
   activeAt?: number;
   /** When the agent last came up (ms). */
   startedAt?: number;
+  /** The tool call the running turn is on, for live views; cleared by its next text or the turn's end. */
+  doing?: string;
 }
 
 /** The first non-empty line of a text, capped — for a one-line chat notice. */
@@ -1087,6 +1092,48 @@ export class SessionManager extends EventEmitter {
     return { ok: true };
   }
 
+  /**
+   * What the web view's settings bar shows for a running session: the models
+   * on offer and the one in use, the efforts that model takes and the one in
+   * effect, and the permission modes. Null when the session is not running —
+   * the bar does not start one.
+   */
+  async sessionSettings(key: string): Promise<{
+    models: Array<{ id: string; label: string }>;
+    model: string | null;
+    efforts: string[];
+    effort: string | null;
+    permissionModes: PermissionModeInfo[];
+    permissionMode: PermissionMode;
+  } | null> {
+    const agent = this.agentOf(key);
+    if (!agent) return null;
+    const models = await agent.listModels().catch(() => [] as ModelInfo[]);
+    const current = models.find((m) => m.current);
+    return {
+      models: shownModels(models).map((m) => ({ id: m.id, label: formatModelName(m.model ?? m.id) })),
+      model: current?.id ?? null,
+      efforts: current?.efforts ?? [],
+      effort: await agent.currentEffort().catch(() => null),
+      permissionModes: agent.capabilities.permissionModes,
+      permissionMode: agent.currentPermissionMode(),
+    };
+  }
+
+  /** Put the running session in another permission mode, when its agent has it. */
+  async setPermissionMode(key: string, mode: PermissionMode): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const agent = this.agentOf(key);
+    if (!agent) return { ok: false, reason: "the session is not running" };
+    if (!agent.capabilities.permissionModes.some((m) => m.mode === mode)) return { ok: false, reason: `${agentName(agent.kind)} has no ${mode} mode` };
+    try {
+      await agent.setPermissionMode(mode);
+    } catch (err) {
+      return { ok: false, reason: (err as Error).message };
+    }
+    logger.info("permission mode set", { key, mode });
+    return { ok: true };
+  }
+
   /** Ask the agent to compact now. */
   async compactSession(key: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     const agent = this.agentOf(key);
@@ -1142,13 +1189,17 @@ export class SessionManager extends EventEmitter {
   }
 
   /** What the agent is doing: free, mid-turn, or waiting on a person. */
-  /** What a live view shows: whether the agent is up, and what it is doing. */
-  liveActivity(key: string): { state: "off" | "starting" | "idle" | "busy" | "waiting" } {
+  /**
+   * What a live view shows: whether the agent is up, what it is doing, and
+   * for a running turn the tool call it is on.
+   */
+  liveActivity(key: string): { state: "off" | "starting" | "idle" | "busy" | "waiting"; doing?: string } {
     const s = this.sessions.get(key);
     if (!s || s.state === "inactive") return { state: "off" };
     if (s.state === "starting") return { state: "starting" };
     const a = this.sessionActivity(key);
-    return { state: a === "free" ? "idle" : a };
+    if (a === "free") return { state: "idle" };
+    return { state: a, ...(a === "busy" && s.doing ? { doing: s.doing } : {}) };
   }
 
   sessionActivity(key: string): "free" | "busy" | "waiting" {
@@ -1396,6 +1447,12 @@ export class SessionManager extends EventEmitter {
       ...(agent?.transcriptPath() ? { transcript: agent.transcriptPath()! } : {}),
       ...(live ? { usage: { ...info.usage, model: live } } : {}),
     };
+  }
+
+  /** The session's conversation log and how its agent reads a row of it. */
+  async historyOf(key: string, meta: SessionMeta): Promise<{ file: string; parse: (row: Record<string, unknown>) => HistoryItem[] }> {
+    const backend = this.backends.get(sessionAgent(meta));
+    return { file: await this.transcriptOf(key, meta), parse: (row) => backend.historyItems(row) };
   }
 
   /** The agent's own log of this session's conversation; "" when not known. */
@@ -2000,7 +2057,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** What an agent is started with for this session. */
-  startOptions(key: string, meta: SessionMeta, resume: boolean): StartOptions {
+  startOptions(key: string, meta: SessionMeta, resume: boolean, kind: AgentKind = sessionAgent(meta)): StartOptions {
     const channel = meta.channel ?? "lark";
     const local = isLocal(meta);
     const me = this.identify?.(channel);
@@ -2025,9 +2082,7 @@ export class SessionManager extends EventEmitter {
       workspace: meta.workspace,
       ...(resume ? { resume: meta.sessionId } : { newId: meta.sessionId }),
       ...(name ? { name } : {}),
-      // A local session is made on purpose, on the owner's own machine, and
-      // has no chat to send a prompt to.
-      permissionMode: local || this.config.claude.permissionMode === "bypassPermissions" ? "bypassPermissions" : "default",
+      permissionMode: this.permissionModeFor(kind, local),
       env: { ...this.agentEnv(), CORK_SESSION_KEY: key },
       // A local session has no chat, so no cork tools and no chat instructions.
       ...(local
@@ -2040,6 +2095,23 @@ export class SessionManager extends EventEmitter {
             settingsPath: this.settingsPath,
           }),
     };
+  }
+
+  /**
+   * The mode an agent's sessions start in: `agent.<kind>.permissionMode`, one
+   * of that agent's own modes, and its full-access mode when unset. A local
+   * session is made on purpose, on the owner's own machine, and has no chat to
+   * send a prompt to: always full access.
+   */
+  private permissionModeFor(kind: AgentKind, local: boolean): PermissionMode {
+    const backend = this.backends.get(kind);
+    const set = this.config.agent?.[kind]?.permissionMode;
+    if (local || !set) return backend.fullAccessMode;
+    if (backend.permissionModes.some((m) => m.mode === set)) return set;
+    logger.error(`agent.${kind}.permissionMode: ${agentName(kind)} has no "${set}" mode — using ${backend.fullAccessMode}`, {
+      modes: backend.permissionModes.map((m) => m.mode),
+    });
+    return backend.fullAccessMode;
   }
 
   private startSession(session: ActiveSession): void {
@@ -2085,14 +2157,14 @@ export class SessionManager extends EventEmitter {
     const resume = this.resolveResume(key, meta, (id, ws, used) => backend.canResume(id, ws, used));
     let agent: AgentSession;
     try {
-      agent = await backend.start(this.startOptions(key, meta, resume));
+      agent = await backend.start(this.startOptions(key, meta, resume, kind));
     } catch (err) {
       if (!resume) throw err;
       // The conversation could not be picked up: carry on in a new one.
       logger.warn("resume failed — starting a new conversation", { key, err: (err as Error).message });
       if (!isLocal(meta)) this.emit("error", key, "The previous conversation could not be resumed — continuing in a new one.");
       meta.sessionId = uuidv4();
-      agent = await backend.start(this.startOptions(key, meta, false));
+      agent = await backend.start(this.startOptions(key, meta, false, kind));
     }
 
     if (session.generation !== generation || session.state !== "starting") {
@@ -2140,18 +2212,37 @@ export class SessionManager extends EventEmitter {
     };
     agent.on("turnStarted", () => live("state"));
     agent.on("inputTaken", () => live("output"));
+    const doing = (what: string | undefined) => {
+      if (!mine() || session.doing === what) return;
+      session.doing = what;
+      live("state");
+    };
     agent.on("text", () => {
       w()?.activity();
       live("output");
+      doing(undefined);
     });
-    agent.on("toolUse", () => {
+    agent.on("toolUse", (name, input) => {
       w()?.activity();
       live("output");
+      // As Claude's apps show it: the call's own description when it has one
+      // (Bash, Agent), else the tool and what it acts on.
+      // An MCP tool goes by its own name (mcp__cork-channel__reply → reply), and
+      // input with no field worth showing is left out rather than dumped.
+      const desc = typeof input.description === "string" ? input.description.trim() : "";
+      const short = name.startsWith("mcp__") ? name.split("__").slice(2).join("__") || name : name;
+      const target = [input.command, input.file_path, input.path, input.url, input.pattern, input.query].find(
+        (v): v is string => typeof v === "string" && v.length > 0
+      );
+      doing(desc || (target ? `${short}: ${target.length > 160 ? target.slice(0, 160) + "…" : target}` : short));
     });
     agent.on("model", (model) => w()?.model(model));
     agent.on("compacted", () => w()?.compacted());
     agent.on("turnCompleted", (r) => {
-      if (mine()) session.activeAt = Date.now();
+      if (mine()) {
+        session.activeAt = Date.now();
+        session.doing = undefined;
+      }
       w()?.turnCompleted(r);
       live("state");
     });

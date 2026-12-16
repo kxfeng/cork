@@ -46,6 +46,12 @@ A backend creates sessions, and answers for a conversation it is not running:
   the context usage (model, tokens on the last request, window) — read without
   starting it. `/status`, `cork session list`, the web view's history, the
   autopilot evaluator's transcript and the restart wake-up all come from here.
+- `permissionModes`, `fullAccessMode`: the agent's own permission modes (id,
+  label, hint) and the one in which nothing asks. Cork has no modes of its
+  own; the config, the web view's menu and `setPermissionMode` use these ids.
+- `historyItems(row)`: what one row of that log shows — something said, the
+  model's text, a tool call, a note — as `HistoryItem`s (`src/agent/history.ts`).
+  The web view pages through the file and draws these; it knows no log format.
 - `judgeCommand(request)`: the one-shot, read-only CLI run that answers a
   question with JSON against a schema (the autopilot evaluator), and how to
   read its answer.
@@ -53,8 +59,8 @@ A backend creates sessions, and answers for a conversation it is not running:
 ### Adding an agent
 
 1. `AGENT_KINDS` and `AGENTS` (name, CLI) in `src/agent/types.ts`.
-2. A backend and session implementing the interface, and its entry in
-   `BACKENDS` (`src/agent/index.ts`).
+2. A backend and session implementing the interface (its log's rows included:
+   `historyItems`), and its entry in `BACKENDS` (`src/agent/index.ts`).
 3. Its evaluator model in `EVALUATOR_MODEL` (`session/manager.ts`) and config.
 
 The `Record<AgentKind, …>` tables do not compile until the new kind has an
@@ -219,7 +225,7 @@ notes, restarts) from the event stream.
 }
 ```
 
-`claude.permissionMode` keeps its meaning and applies to both backends. A
+Each backend's starting mode is `agent.<kind>.permissionMode`, one of that backend's own `permissionModes` (its `fullAccessMode` unless set). A
 session records its backend in `session.json` (`agent`), defaulting to
 `claude` for existing records, which resume by their stored session id.
 

@@ -2,7 +2,13 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readHistoryPage, rowItems, type HistoryItem } from "../src/web/history.js";
+import { readHistoryPage as readPage, rowItems as parseRow } from "../src/web/history.js";
+import { claudeHistoryItems } from "../src/agent/claude-history.js";
+import { codexHistoryItems } from "../src/agent/codex-history.js";
+import type { HistoryItem } from "../src/agent/history.js";
+
+const rowItems = (raw: string) => parseRow(raw, claudeHistoryItems);
+const readHistoryPage = (file: string, opts?: Parameters<typeof readPage>[2]) => readPage(file, claudeHistoryItems, opts);
 
 const user = (content: unknown, extra: Record<string, unknown> = {}) => ({
   type: "user",
@@ -56,6 +62,11 @@ describe("rowItems", () => {
   it("shows a slash command as typed", () => {
     const row = user("<command-name>/compact</command-name>\n<command-args>keep it short</command-args>");
     expect(rowItems(JSON.stringify(row))).toMatchObject([{ kind: "user", text: "/compact keep it short" }]);
+  });
+
+  it("shows a model switch as a note, not as something typed", () => {
+    const row = user("<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>opus</command-args>");
+    expect(rowItems(JSON.stringify(row))).toEqual([{ kind: "note", text: "Model set to opus", ts: expect.anything() }]);
   });
 
   it("leaves out tool results and thinking", () => {
@@ -157,5 +168,29 @@ describe("readHistoryPage", () => {
 
   it("reads a missing transcript as an empty, finished history", () => {
     expect(readHistoryPage(path.join(dir, "none.jsonl"))).toEqual({ items: [], before: 0, done: true });
+  });
+});
+
+describe("a Codex rollout's rows", () => {
+  const item = (payload: object) => codexHistoryItems({ type: "response_item", timestamp: "t", payload });
+  const msg = (role: string, text: string) => ({ type: "message", role, content: [{ type: "input_text", text }] });
+
+  it("gives what was said, the reply, tool calls and compactions; not Codex's own context blocks", () => {
+    expect(item(msg("user", "hello"))).toEqual([{ kind: "user", text: "hello", ts: "t" }]);
+    expect(item(msg("user", '<channel source="cork-channel" sender="Ann">\nhi\n</channel>'))).toMatchObject([
+      { kind: "channel", text: "hi", sender: "Ann" },
+    ]);
+    expect(item(msg("assistant", "done"))).toEqual([{ kind: "assistant", text: "done", ts: "t" }]);
+    expect(item(msg("user", "<environment_context>\ncwd\n</environment_context>"))).toEqual([]);
+    expect(item({ type: "function_call", name: "shell", arguments: '{"command":"ls"}' })).toEqual([
+      { kind: "tool", ts: "t", name: "shell", input: { command: "ls" } },
+    ]);
+    expect(codexHistoryItems({ type: "compacted" })).toMatchObject([{ kind: "note", text: "Conversation compacted" }]);
+    expect(codexHistoryItems({ type: "turn_context", payload: { model: "gpt" } })).toEqual([]);
+  });
+
+  it("are not read as Claude's, nor Claude's as Codex's", () => {
+    expect(claudeHistoryItems({ type: "response_item", payload: msg("assistant", "x") })).toEqual([]);
+    expect(codexHistoryItems({ type: "assistant", message: { content: [{ type: "text", text: "x" }] } })).toEqual([]);
   });
 });

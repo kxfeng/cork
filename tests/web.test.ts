@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { claudeHistoryItems } from "../src/agent/claude-history.js";
 import { execSync } from "node:child_process";
 import net from "node:net";
 import fs from "node:fs";
@@ -151,6 +152,44 @@ describe("web terminal", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  describe("composer", () => {
+    it("saves an uploaded image where the channels keep theirs, and only an image", async () => {
+      await startServer();
+      expect((await fetch(`${SELF}/api/upload`, { method: "POST", headers: { "content-type": "image/png" }, body: "x" })).status).toBe(401);
+      const r = await fetch(`${SELF}/api/upload`, { method: "POST", headers: auth({ "content-type": "image/png" }), body: "PNGDATA" });
+      expect(r.status).toBe(200);
+      const { path: saved } = await r.json();
+      expect(saved).toMatch(/cork-media\/web_\d+_[0-9a-f]{8}\.png$/);
+      expect(fs.readFileSync(saved, "utf8")).toBe("PNGDATA");
+      fs.rmSync(saved);
+      const bad = await fetch(`${SELF}/api/upload`, { method: "POST", headers: auth({ "content-type": "text/plain" }), body: "x" });
+      expect(bad.status).toBe(415);
+    });
+
+    it("reads and changes a session's model, effort and permission mode", async () => {
+      const calls: string[] = [];
+      const settings = { models: [{ id: "opus", label: "claude-opus" }], model: "opus", efforts: ["low", "high"], effort: "high", permissionModes: ["default", "plan"], permissionMode: "default" };
+      const sessions = {
+        getSessionByKey: () => undefined,
+        sessionSettings: async () => settings,
+        switchModel: async (_k: string, m: string) => (calls.push(`model ${m}`), { ok: true }),
+        setEffort: async (_k: string, e: string) => (calls.push(`effort ${e}`), { ok: false, reason: "no such effort" }),
+        setPermissionMode: async (_k: string, m: string) => (calls.push(`mode ${m}`), { ok: true }),
+      };
+      await startServer({}, sessions);
+      const got = await (await fetch(`${SELF}/api/session/settings?session=${KEY}`, { headers: auth() })).json();
+      expect(got.settings).toEqual(settings);
+      const r = await fetch(`${SELF}/api/session/settings`, {
+        method: "POST",
+        headers: auth({ "content-type": "application/json" }),
+        body: JSON.stringify({ session: KEY, model: "opus", effort: "max", permissionMode: "plan" }),
+      });
+      const body = await r.json();
+      expect(calls).toEqual(["model opus", "effort max", "mode plan"]);
+      expect(body.error).toBe("no such effort");
+    });
+  });
+
   describe("live events", () => {
     it("streams what the agent is doing, and when its log grew, behind the token", async () => {
       const { EventEmitter } = await import("node:events");
@@ -206,9 +245,9 @@ describe("web terminal", () => {
       const row = (text: string) =>
         JSON.stringify({ type: "user", message: { role: "user", content: text } });
       fs.writeFileSync(path.join(proj, "s1.jsonl"), ["one", "two", "three"].map(row).join("\n") + "\n");
-      // The log's location is the agent's to say (SessionManager.transcriptOf).
+      // The log's location and how a row reads are the agent's to say (SessionManager.historyOf).
       const file = path.join(proj, "s1.jsonl");
-      await startServer({}, { transcriptOf: async () => file, getSessionByKey: () => undefined } as never);
+      await startServer({}, { transcriptOf: async () => file, historyOf: async () => ({ file, parse: claudeHistoryItems }), getSessionByKey: () => undefined } as never);
 
       expect((await fetch(`${SELF}/api/session/history?session=${KEY}`)).status).toBe(401);
 

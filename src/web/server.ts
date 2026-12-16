@@ -1,5 +1,6 @@
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,7 @@ import { linkedInto } from "../session/links.js";
 import { getLogger } from "../logger.js";
 import { readHistoryPage } from "./history.js";
 import { transcriptPath } from "../session/transcript.js";
-import { isAgentKind, type RequestAnswer } from "../agent/types.js";
+import { isAgentKind, type PermissionMode, type RequestAnswer } from "../agent/types.js";
 
 const logger = getLogger("web");
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -403,6 +404,86 @@ export class WebServer {
       return;
     }
 
+    // An image pasted or dropped into the composer, saved where the channels
+    // save theirs; the page puts its path into the message as ![](path), the
+    // same form a Lark or Slack image reaches the agent in.
+    if (url.pathname === "/api/upload" && req.method === "POST") {
+      const ext = IMAGE_TYPES[(req.headers["content-type"] || "").split(";")[0].trim()];
+      if (!ext) {
+        res.writeHead(415).end("not an image");
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on("data", (c: Buffer) => {
+        size += c.length;
+        if (size > UPLOAD_MAX_BYTES) {
+          res.writeHead(413).end("too large");
+          req.destroy();
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on("end", () => {
+        if (res.headersSent) return;
+        try {
+          fs.mkdirSync(MEDIA_DIR, { recursive: true });
+          const file = path.join(MEDIA_DIR, `web_${Date.now()}_${crypto.randomBytes(4).toString("hex")}${ext}`);
+          fs.writeFileSync(file, Buffer.concat(chunks));
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ path: file }));
+        } catch (err) {
+          logger.error("upload failed", { err });
+          res.writeHead(500).end("could not save the image");
+        }
+      });
+      return;
+    }
+
+    // The settings bar under the composer: model, effort and permission mode of
+    // a running session. GET reads them; POST changes any of them, model first
+    // (an effort is checked against the model it lands on).
+    if (url.pathname === "/api/session/settings") {
+      const sessions = this.sessions;
+      if (!sessions) {
+        res.writeHead(404).end("no session manager");
+        return;
+      }
+      const reply = (key: string, error?: string) =>
+        sessions
+          .sessionSettings(key)
+          .then((settings) => {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ settings, ...(error ? { error } : {}) }));
+          })
+          .catch((err) => {
+            logger.error("failed to read settings", { key, err });
+            res.writeHead(500).end("failed to read settings");
+          });
+      if (req.method !== "POST") {
+        reply(url.searchParams.get("session") || "");
+        return;
+      }
+      readJson<{ session?: string; model?: string; effort?: string; permissionMode?: string }>(req, res, async (msg) => {
+        const key = msg.session || "";
+        const errors: string[] = [];
+        if (msg.model) {
+          const r = await sessions.switchModel(key, msg.model);
+          if (!r.ok) errors.push(r.reason);
+        }
+        if (msg.effort) {
+          const r = await sessions.setEffort(key, msg.effort);
+          if (!r.ok) errors.push(r.reason);
+        }
+        if (msg.permissionMode) {
+          const r = await sessions.setPermissionMode(key, msg.permissionMode as PermissionMode);
+          if (!r.ok) errors.push(r.reason);
+        }
+        reply(key, errors.join("; ") || undefined);
+      });
+      return;
+    }
+
     if (url.pathname === "/api/session/history") {
       const key = url.searchParams.get("session") || "";
       const meta = this.sessions?.getSessionByKey(key)?.meta ?? loadSession(key);
@@ -416,10 +497,10 @@ export class WebServer {
         return Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
       };
       const sessions = this.sessions;
-      const transcript = sessions ? sessions.transcriptOf(key, meta) : Promise.resolve("");
-      transcript
-        .then((file) => {
-          const page = readHistoryPage(file, {
+      const history = sessions ? sessions.historyOf(key, meta) : Promise.resolve({ file: "", parse: () => [] });
+      history
+        .then(({ file, parse }) => {
+          const page = readHistoryPage(file, parse, {
             before: num("before"),
             limit: Math.min(num("limit") ?? 40, 200),
           });
@@ -574,6 +655,15 @@ export class WebServer {
     return { alive: true, activity: s.state === "starting" ? "starting" : this.sessions!.sessionActivity(key) };
   }
 }
+
+const MEDIA_DIR = path.join(os.tmpdir(), "cork-media");
+const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+const IMAGE_TYPES: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+};
 
 /** Read a small JSON body and hand it on; answers 400 itself when it is not JSON. */
 function readJson<T>(req: http.IncomingMessage, res: http.ServerResponse, then: (msg: T) => void): void {

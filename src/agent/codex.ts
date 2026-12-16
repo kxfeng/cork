@@ -3,6 +3,7 @@
  * thread each — the managed Codex daemon by default (started when absent), so
  * sessions show in Codex's remote apps whenever the user has turned that on.
  */
+import { codexHistoryItems } from "./codex-history.js";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -21,6 +22,7 @@ import {
   type JudgeRequest,
   type ModelInfo,
   type PermissionMode,
+  type PermissionModeInfo,
   type RequestAnswer,
   type StartOptions,
 } from "./types.js";
@@ -39,11 +41,21 @@ export interface CodexBackendConfig {
 const CLIENT_INFO = { name: "cork", title: "Cork", version: "1" };
 const RECONNECT_MS = [1000, 2000, 5000, 10000, 30000];
 
-/** How a cork permission mode reads in Codex. */
-export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; sandbox: string } {
-  if (mode === "bypassPermissions") return { approvalPolicy: "never", sandbox: "danger-full-access" };
-  if (mode === "plan") return { approvalPolicy: "on-request", sandbox: "read-only" };
-  return { approvalPolicy: "on-request", sandbox: "workspace-write" };
+/**
+ * Codex's three modes, as its apps name them. The ids are cork's, after those
+ * names: Codex itself has no one setting for this, only the three that
+ * codexPolicy sets.
+ */
+export const CODEX_PERMISSION_MODES: PermissionModeInfo[] = [
+  { mode: "askForApproval", label: "Ask for approval", hint: "Always ask to edit external files and use the internet" },
+  { mode: "approveForMe", label: "Approve for me", hint: "Only ask for actions detected as potentially unsafe" },
+  { mode: "fullAccess", label: "Full access", hint: "Unrestricted access to the internet and any file on your computer" },
+];
+
+/** A Codex mode as the app-server takes it: when to ask, who approves, and the sandbox. */
+export function codexPolicy(mode: PermissionMode): { approvalPolicy: string; approvalsReviewer: string; sandbox: string } {
+  if (mode === "fullAccess") return { approvalPolicy: "never", approvalsReviewer: "user", sandbox: "danger-full-access" };
+  return { approvalPolicy: "on-request", approvalsReviewer: mode === "approveForMe" ? "auto_review" : "user", sandbox: "workspace-write" };
 }
 
 function sandboxPolicy(sandbox: string): Record<string, unknown> {
@@ -181,6 +193,7 @@ export class CodexBackend implements AgentBackend {
     const common = {
       cwd: opts.workspace,
       approvalPolicy: policy.approvalPolicy,
+      approvalsReviewer: policy.approvalsReviewer,
       sandbox: policy.sandbox,
       config: threadConfig(opts),
       ...(opts.model ? { model: opts.model } : {}),
@@ -227,6 +240,10 @@ export class CodexBackend implements AgentBackend {
    * AGENTS.md left out; the answer constrained by a schema file and written to
    * an output file.
    */
+  readonly permissionModes = CODEX_PERMISSION_MODES;
+  readonly fullAccessMode = "fullAccess";
+  historyItems = codexHistoryItems;
+
   judgeCommand(req: JudgeRequest): JudgeCommand {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cork-judge-"));
     const schemaFile = path.join(tmp, "schema.json");
@@ -297,7 +314,13 @@ interface CodexItem {
 
 export class CodexSession extends AgentSession {
   readonly kind = "codex" as const;
-  readonly capabilities: AgentCapabilities = { remote: false, effort: true, steer: true };
+  readonly capabilities: AgentCapabilities = {
+    remote: false,
+    effort: true,
+    steer: true,
+    permissionModes: CODEX_PERMISSION_MODES,
+  };
+  private permissionMode: PermissionMode;
 
   private pendingReq = new PendingRequests();
   /** Server request id for each pending AgentRequest, to answer it. */
@@ -310,7 +333,7 @@ export class CodexSession extends AgentSession {
    * with the next turn/start, after which the thread keeps it.
    */
   private effort: EffortLevel | undefined;
-  private policy: { approvalPolicy: string; sandbox: string };
+  private policy: ReturnType<typeof codexPolicy>;
   private lastContext: number | undefined;
   private contextWindow: number | undefined;
   /** This Codex reports compactions as items, not thread/compacted. */
@@ -327,6 +350,7 @@ export class CodexSession extends AgentSession {
     super();
     this.model = opts.model;
     this.policy = codexPolicy(opts.permissionMode);
+    this.permissionMode = opts.permissionMode;
   }
 
   notification(method: string, p: Record<string, unknown>): void {
@@ -547,6 +571,7 @@ export class CodexSession extends AgentSession {
       threadId: this.id,
       input: textInput(text),
       approvalPolicy: this.policy.approvalPolicy,
+      approvalsReviewer: this.policy.approvalsReviewer,
       sandboxPolicy: sandboxPolicy(this.policy.sandbox),
       ...(this.model ? { model: this.model } : {}),
       ...(this.effort ? { effort: this.effort } : {}),
@@ -598,6 +623,11 @@ export class CodexSession extends AgentSession {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     this.policy = codexPolicy(mode);
+    this.permissionMode = mode;
+  }
+
+  currentPermissionMode(): PermissionMode {
+    return this.permissionMode;
   }
 
   async compact(): Promise<void> {
@@ -664,6 +694,7 @@ export class CodexSession extends AgentSession {
       threadId: this.id,
       cwd: this.opts.workspace,
       approvalPolicy: policy.approvalPolicy,
+      approvalsReviewer: policy.approvalsReviewer,
       sandbox: policy.sandbox,
       config: threadConfig(this.opts),
       ...(this.opts.instructions ? { developerInstructions: this.opts.instructions } : {}),

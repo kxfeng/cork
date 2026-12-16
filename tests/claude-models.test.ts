@@ -99,3 +99,34 @@ describe("a turn's start", () => {
     expect(seen).toEqual(["turnStarted", "inputTaken"]);
   });
 });
+
+describe("a model switch", () => {
+  it("is the current model at once, and its echo from the CLI starts no turn", async () => {
+    const q = {
+      async *[Symbol.asyncIterator]() {
+        yield { type: "system", subtype: "init", model: "claude-opus-5-5" };
+        // What the CLI replays after setModel (seen live).
+        yield {
+          type: "user",
+          isReplay: true,
+          local_command_run: { command: "model", args: "fable" },
+          message: { role: "user", content: "<local-command-stdout>Set model to `fable`</local-command-stdout>" },
+          parent_tool_use_id: null,
+        };
+        await new Promise(() => {});
+      },
+      supportedModels: async () => SUPPORTED,
+      setModel: async () => {},
+    };
+    const backend = new ClaudeBackend({ claudeBin: "claude", remoteControl: false }, (() => q) as never);
+    const s = await backend.start({ key: "k", newId: "id", workspace: "/tmp", permissionMode: "default" } as never);
+    const seen: string[] = [];
+    s.on("turnStarted", () => seen.push("turnStarted"));
+    s.on("inputTaken", () => seen.push("inputTaken"));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(seen).toEqual([]);
+    expect(s.busy()).toBe(false);
+    await s.setModel("fable");
+    expect((await s.listModels()).find((m) => m.current)?.id).toBe("fable");
+  });
+});

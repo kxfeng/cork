@@ -22,7 +22,7 @@ async function envFor(autoCompactPercent?: number): Promise<Record<string, strin
   const { SessionManager } = await import("../src/session/manager.js");
   const mgr = new SessionManager({
     defaultWorkspace: "/tmp",
-    claude: { permissionMode: "default", autoCompactPercent },
+    claude: { autoCompactPercent },
     channels: {},
   } as never);
   vi.spyOn(mgr, "panePath").mockReturnValue("/usr/bin");
@@ -80,7 +80,7 @@ describe("default config", () => {
     const { DEFAULT_CONFIG } = await import("../src/config/schema.js");
     const merged = {
       ...DEFAULT_CONFIG,
-      claude: { ...DEFAULT_CONFIG.claude, ...{ permissionMode: "default" as const } },
+      claude: { ...DEFAULT_CONFIG.claude },
     };
     expect(merged.claude.autoCompactPercent).toBe(75);
   });

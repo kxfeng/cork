@@ -153,8 +153,12 @@ State lives under `~/.cork/`: `config.json` (created by `cork setup`), `env` (ex
 ```json
 {
   "defaultWorkspace": "~/Workspace",
-  "claude": { "permissionMode": "bypassPermissions", "idleStopHours": 4 },
-  "agent": { "default": "claude", "claude": { "remoteControl": true }, "codex": { "useDaemon": true } },
+  "claude": { "idleStopHours": 4 },
+  "agent": {
+    "default": "claude",
+    "claude": { "remoteControl": true, "permissionMode": "bypassPermissions" },
+    "codex": { "useDaemon": true, "permissionMode": "fullAccess" }
+  },
   "channels": {
     "lark": { "appId": "...", "appSecret": "...", "domain": "feishu", "owners": ["ou_..."], "allows": ["ou_..."] }
   }
@@ -163,7 +167,7 @@ State lives under `~/.cork/`: `config.json` (created by `cork setup`), `env` (ex
 
 - `channels.slack.threadSessions` and `channels.lark.threadSessions` — default to `false`: thread messages share the main chat's session, but the model still sees their thread ID. A plain model reply goes to the main chat; to reply in a thread, quote a message received inside it. Set to `true` to give each thread its own session instead. Changing this setting does not delete or merge existing sessions. Telegram topics are unchanged.
 - `idleStopHours` — stop a session nothing has happened in for this long (`0` never); the next message resumes it.
-- `claude.permissionMode` — applies to every agent. `default` makes the agent ask before acting; the question is posted to chats with owner notices and answered with `/pick` (or in the web view).
+- `agent.<agent>.permissionMode` — the mode that agent's sessions start in, named as the agent names it. Claude: `auto`, `default` (Manual), `acceptEdits`, `plan`, `bypassPermissions`. Codex: `askForApproval`, `approveForMe`, `fullAccess`. Unset, it is the agent's full-access mode (`bypassPermissions` / `fullAccess`); a value that is not one of the agent's modes is logged as an error and treated as unset. In any other mode the agent asks before acting; the question is posted to chats with owner notices and answered with `/pick` (or in the web view). Cork's own tools never ask. The web view can change a running session's mode until it restarts.
 - `agent.default` — the agent new sessions run. `agent.claude.remoteControl` (on by default) makes Claude sessions visible in the Claude apps; `false` turns it off. Cork does not read Claude's own settings, and sets no effort level: the agent's default applies. `agent.codex.useDaemon: false` runs a private Codex app-server instead of Codex's shared daemon.
 - `owners` — may talk to the bot and run its commands. `allows` — may talk to it in every chat (`"*"` for anyone), served only in groups that have an owner in them.
 - `channels.lark.defaultMentionRequired` and `channels.slack.defaultMentionRequired` — set either to `false` to let new group sessions respond without an `@mention`. Each defaults to `true`. Existing sessions keep their saved setting. `cork session create --mentionRequired true|false` overrides the default, and `/mention-on` or `/mention-off` (Slack `!mention-on` or `!mention-off`) changes it for the current chat. Resetting a group with `/new` (Slack `!new`) reapplies the channel default. Threads follow their parent group's mention setting.

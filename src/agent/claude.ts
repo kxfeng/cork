@@ -2,9 +2,11 @@
  * Claude Code through the Agent SDK: the user's own `claude` binary in
  * streaming-input mode, so the conversation runs on their subscription login.
  */
+import { claudeHistoryItems } from "./claude-history.js";
 import {
   query,
   type CanUseTool,
+  type PermissionMode as SdkPermissionMode,
   type PermissionResult,
   type Query,
   type SDKMessage,
@@ -26,6 +28,7 @@ import {
   type JudgeRequest,
   type ModelInfo,
   type PermissionMode,
+  type PermissionModeInfo,
   type RequestAnswer,
   type StartOptions,
 } from "./types.js";
@@ -91,6 +94,10 @@ export class ClaudeBackend implements AgentBackend {
     };
   }
 
+  readonly permissionModes = CLAUDE_PERMISSION_MODES;
+  readonly fullAccessMode = "bypassPermissions";
+  historyItems = claudeHistoryItems;
+
   judgeCommand(req: JudgeRequest): JudgeCommand {
     return {
       bin: this.bin(),
@@ -110,7 +117,7 @@ export class ClaudeBackend implements AgentBackend {
       env: opts.env,
       ...(opts.resume ? { resume: opts.resume } : { sessionId: opts.newId }),
       ...(opts.model ? { model: opts.model } : {}),
-      permissionMode: opts.permissionMode,
+      permissionMode: opts.permissionMode as SdkPermissionMode,
       allowDangerouslySkipPermissions: true,
       // Cork's own tools never need the user's say-so.
       ...(opts.mcp ? { allowedTools: [`mcp__${CORK_MCP_NAME}__reply`, `mcp__${CORK_MCP_NAME}__cork`] } : {}),
@@ -166,10 +173,25 @@ interface AskQuestion {
   multiSelect?: boolean;
 }
 
+/** The Agent SDK's permission modes, labelled as Claude's apps list them. */
+export const CLAUDE_PERMISSION_MODES: PermissionModeInfo[] = [
+  { mode: "auto", label: "Auto", hint: "Runs what it judges lower-risk, blocks the rest, rarely asks" },
+  { mode: "default", label: "Manual", hint: "Asks before edits and most commands" },
+  { mode: "acceptEdits", label: "Accept edits", hint: "Edits and deletes project files without asking" },
+  { mode: "plan", label: "Plan", hint: "Explores and presents a plan before editing" },
+  { mode: "bypassPermissions", label: "Bypass permissions", hint: "Runs everything without asking" },
+];
+
 export class ClaudeSession extends AgentSession {
   readonly kind = "claude" as const;
   readonly id: string;
-  readonly capabilities: AgentCapabilities = { remote: true, effort: true, steer: false };
+  readonly capabilities: AgentCapabilities = {
+    remote: true,
+    effort: true,
+    steer: false,
+    permissionModes: CLAUDE_PERMISSION_MODES,
+  };
+  private permissionMode: PermissionMode;
 
   private input = new InputQueue<SDKUserMessage>();
   private q: Query;
@@ -198,6 +220,7 @@ export class ClaudeSession extends AgentSession {
     const id = opts.resume ?? opts.newId;
     if (!id) throw new Error("a Claude session needs an id to start or resume");
     this.id = id;
+    this.permissionMode = opts.permissionMode;
     this.q = queryFn({
       prompt: this.input,
       options: ClaudeBackend.options(opts, claudeBin, this.canUseTool),
@@ -227,6 +250,8 @@ export class ClaudeSession extends AgentSession {
     if ((msg as { parent_tool_use_id?: string | null }).parent_tool_use_id) return;
 
     if (msg.type === "user" && (msg as { isReplay?: boolean }).isReplay) {
+      // The record of a command run on the session (a model switch): no turn follows.
+      if (msg.local_command_run) return;
       this.announceTurn();
       this.emit("inputTaken");
       return;
@@ -426,6 +451,8 @@ export class ClaudeSession extends AgentSession {
 
   async setModel(model: string): Promise<void> {
     await this.q.setModel(model);
+    // In use from the next turn; the next reply names it in full.
+    this.lastModel = model;
   }
 
   async setEffort(level: EffortLevel): Promise<void> {
@@ -448,7 +475,12 @@ export class ClaudeSession extends AgentSession {
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
-    await this.q.setPermissionMode(mode);
+    await this.q.setPermissionMode(mode as SdkPermissionMode);
+    this.permissionMode = mode;
+  }
+
+  currentPermissionMode(): PermissionMode {
+    return this.permissionMode;
   }
 
   async compact(): Promise<void> {

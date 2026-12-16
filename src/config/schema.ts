@@ -1,4 +1,4 @@
-import type { AgentKind } from "../agent/types.js";
+import type { AgentKind, PermissionMode } from "../agent/types.js";
 
 export interface CorkConfig {
   defaultWorkspace: string;
@@ -43,7 +43,6 @@ export interface WebConfig {
 
 /** Settings for every agent; named `claude` for the configs that already exist. */
 export interface ClaudeConfig {
-  permissionMode: "bypassPermissions" | "default";
   /** No longer used: sessions are not started from a command line. */
   extraArgs: string[];
   /**
@@ -81,14 +80,27 @@ export interface ClaudeConfig {
   idleStopHours?: number;
 }
 
+/**
+ * AgentPermissions: `agent.<kind>.permissionMode` is the mode that agent's chat
+ * sessions start in, named as that agent names it (AgentBackend.permissionModes):
+ * Claude "auto", "default" (Manual), "acceptEdits", "plan", "bypassPermissions";
+ * Codex "askForApproval", "approveForMe", "fullAccess". Unset, or not one of
+ * the agent's modes, it is the agent's full-access mode. Anything that asks is
+ * posted to the chat as a request card. Cork's own tools never ask, and a
+ * local session always runs with full access.
+ */
 export interface AgentConfig {
   /** The agent a new session runs. Defaults to "claude". */
   default?: AgentKind;
   claude?: {
     /** Make every session visible in the Claude apps (Remote Control). On unless false. */
     remoteControl?: boolean;
+    /** See AgentPermissions. */
+    permissionMode?: PermissionMode;
   };
   codex?: {
+    /** See AgentPermissions. */
+    permissionMode?: PermissionMode;
     /**
      * Run threads in Codex's shared app-server daemon (started if it is not
      * running), so they show up wherever that daemon is visible. False runs a
@@ -205,7 +217,6 @@ export interface SlackChannelConfig extends ChannelToggle {
 export const DEFAULT_CONFIG: CorkConfig = {
   defaultWorkspace: "~/Workspace",
   claude: {
-    permissionMode: "bypassPermissions",
     extraArgs: [],
     autoCompactPercent: 75,
     idleStopHours: 4,

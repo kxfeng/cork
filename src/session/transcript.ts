@@ -262,9 +262,16 @@ function parseModelId(
   };
 }
 
-/** Pretty model id (`claude-opus-4-7` → `Opus 4.7`, `claude-opus-5` → `Opus 5`). */
+/** Pretty model id (`claude-opus-4-7` → `Opus 4.7`, `claude-opus-5` → `Opus 5`, `gpt-6.3-astra` → `GPT-6.3-Astra`). */
 export function formatModelName(modelId: string | null): string {
   if (!modelId) return "(unknown)";
+  // `gpt-6.3-astra` → `GPT-6.3-Astra`
+  if (/^gpt-/i.test(modelId)) {
+    return modelId
+      .split("-")
+      .map((w, i) => (i === 0 ? "GPT" : w.charAt(0).toUpperCase() + w.slice(1)))
+      .join("-");
+  }
   const parsed = parseModelId(modelId);
   if (!parsed) return modelId;
   const { family, major, minor } = parsed;
