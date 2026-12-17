@@ -338,7 +338,8 @@
       .working { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); margin: 0 0 18px; }
       .working.waiting { color: #f0b35a; }
       .working span { flex: none; }
-      .working .doing {
+      .working .doing,
+      .cm.tools.live > summary .doing {
         flex: 1;
         min-width: 0;
         overflow: hidden;
@@ -352,7 +353,16 @@
       .working i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
       .working.waiting i { background: #f0b35a; animation: none; }
       @keyframes pulse { 0%, 100% { opacity: 0.25; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.15); } }
-      .cm { margin: 0 0 18px; }
+      .cm { margin: 0 0 18px; position: relative; }
+      /* When it was said: under the message while the pointer is on it. */
+      .cm > .t {
+        position: absolute; top: 100%; left: 0; margin-top: 1px;
+        font-size: 11px; line-height: 14px; color: var(--dim); white-space: nowrap;
+        opacity: 0; pointer-events: none; transition: opacity 0.12s;
+      }
+      .cm.user > .t, .cm.channel > .t { left: auto; right: 2px; }
+      .cm.note > .t { left: 50%; transform: translateX(-50%); }
+      .cm:hover > .t { opacity: 1; }
       .cm .h { font-size: 12px; color: var(--dim); margin-bottom: 4px; }
       .cm .b { overflow-wrap: anywhere; line-height: 1.65; font-size: 14px; }
       /* Typed here: a bubble on the right, as in Claude's apps. */
@@ -363,11 +373,14 @@
         padding: 8px 14px;
         border-radius: 12px;
       }
-      /* Pushed in by a channel server: a card naming the source. */
+      /* Pushed in by a channel server: on the right like what was typed here, as a card naming the source. */
       .cm.channel {
+        width: fit-content;
+        max-width: 75%;
+        margin-left: auto;
         border: 1px solid var(--line);
         background: var(--panel);
-        border-radius: 10px;
+        border-radius: 12px;
         padding: 10px 14px;
       }
       /* A run of tool calls: one quiet line, opened to read the inputs. */
@@ -1438,11 +1451,12 @@
         const el = document.createElement("div");
         el.className = "cm " + it.kind;
         const time = fmtTime(it.ts);
-        if (time) el.title = time;
+        const stamp = time ? `<div class="t">${esc(time)}</div>` : "";
         if (it.kind === "note") {
-          el.innerHTML = it.detail
-            ? `<details><summary>— ${esc(it.text)} —</summary><pre>${esc(it.detail)}</pre></details>`
-            : `— ${esc(it.text)} —`;
+          el.innerHTML =
+            (it.detail
+              ? `<details><summary>— ${esc(it.text)} —</summary><pre>${esc(it.detail)}</pre></details>`
+              : `— ${esc(it.text)} —`) + stamp;
           return el;
         }
         let head = "";
@@ -1450,7 +1464,7 @@
           const who = [it.sender, it.chat].filter(Boolean).map(esc).join(" · ");
           head = `<div class="h">Message from ${esc(it.source)}${who ? ` · ${who}` : ""}</div>`;
         }
-        el.innerHTML = `${head}<div class="b">${renderMd(it.text || "")}</div>`;
+        el.innerHTML = `${head}<div class="b">${renderMd(it.text || "")}</div>${stamp}`;
         return el;
       }
 
@@ -1464,8 +1478,12 @@
       function toolLine(t) {
         const input = t.input || {};
         if (typeof input.description === "string" && input.description.trim()) return input.description.trim();
-        const target = ["command", "file_path", "path", "url", "pattern", "query", "files"].map((k) => input[k]).find((v) => typeof v === "string" && v);
-        return target ? `${toolName(t.name)}: ${target}` : toolName(t.name);
+        const target =
+          ["command", "file_path", "path", "url", "pattern", "query", "files"].map((k) => input[k]).find((v) => typeof v === "string" && v) ||
+          // No field we know: the first line of whatever text the call carries.
+          Object.values(input).find((v) => typeof v === "string" && v.trim());
+        const line = target ? target.trim().split("\n")[0] : "";
+        return line ? `${toolName(t.name)}: ${line}` : toolName(t.name);
       }
 
       /** One line per call, as in Claude's apps; opened, the call's full input. */
