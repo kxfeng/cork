@@ -324,6 +324,9 @@ describe("live activity, for the web view", () => {
     expect(mgr.liveActivity(key).doing).toBe("reply");
     agent.emit("toolUse", "Read", { file_path: "/a/b.ts" });
     expect(mgr.liveActivity(key).doing).toBe("Read: /a/b.ts");
+    // A script shows by its first line, as the folded call does.
+    agent.emit("toolUse", "Bash", { command: "cd /w; python3 - <<'E'\nimport sys\nprint(1)\nE" });
+    expect(mgr.liveActivity(key).doing).toBe("Bash: cd /w; python3 - <<'E'");
     agent.emit("turnCompleted", { outcome: "done" });
     expect(mgr.liveActivity(key).doing).toBeUndefined();
   });

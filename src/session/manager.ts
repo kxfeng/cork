@@ -2229,11 +2229,13 @@ export class SessionManager extends EventEmitter {
       // (Bash, Agent), else the tool and what it acts on.
       // An MCP tool goes by its own name (mcp__cork-channel__reply → reply), and
       // input with no field worth showing is left out rather than dumped.
-      const desc = typeof input.description === "string" ? input.description.trim() : "";
+      // One line, as the folded call shows it: a script's first line, not the script.
+      const firstLine = (v: unknown) => (typeof v === "string" ? v.trim().split("\n")[0].trim() : "");
+      const desc = firstLine(input.description);
       const short = name.startsWith("mcp__") ? name.split("__").slice(2).join("__") || name : name;
-      const target = [input.command, input.file_path, input.path, input.url, input.pattern, input.query].find(
-        (v): v is string => typeof v === "string" && v.length > 0
-      );
+      const target = [input.command, input.file_path, input.path, input.url, input.pattern, input.query]
+        .map(firstLine)
+        .find((v) => v.length > 0);
       doing(desc || (target ? `${short}: ${target.length > 160 ? target.slice(0, 160) + "…" : target}` : short));
     });
     agent.on("model", (model) => w()?.model(model));
