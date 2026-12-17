@@ -5,6 +5,7 @@ export function codexHistoryItems(row: Record<string, unknown>): HistoryItem[] {
   const ts = typeof row.timestamp === "string" ? row.timestamp : undefined;
   if (row.type === "compacted") return [{ kind: "note", text: "Conversation compacted", ts }];
   if (row.type === "response_item") return responseItems(row.payload as Record<string, unknown> | undefined, ts);
+  if (row.type === "event_msg") return generatedImage(row.payload as Record<string, unknown> | undefined, ts);
   return [];
 }
 
@@ -34,4 +35,15 @@ function responseItems(p: Record<string, unknown> | undefined, ts?: string): His
     return [{ kind: "tool", ts, name: p.name, input: flatInput(input) }];
   }
   return [];
+}
+
+/**
+ * An image Codex drew (its image_gen tool): not in any message, but an item of
+ * its own, saved to a file. Shown as the agent showing that file.
+ */
+function generatedImage(p: Record<string, unknown> | undefined, ts?: string): HistoryItem[] {
+  if (p?.type !== "item_completed") return [];
+  const item = p.item as { type?: unknown; kind?: unknown; status?: unknown; savedPath?: unknown } | undefined;
+  if (item?.type !== "Extension" || item.kind !== "image_gen.generation" || item.status !== "completed") return [];
+  return typeof item.savedPath === "string" && item.savedPath ? [{ kind: "assistant", text: `![](${item.savedPath})`, ts }] : [];
 }

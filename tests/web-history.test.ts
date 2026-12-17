@@ -189,6 +189,17 @@ describe("a Codex rollout's rows", () => {
     expect(codexHistoryItems({ type: "turn_context", payload: { model: "gpt" } })).toEqual([]);
   });
 
+  it("give an image Codex drew as the agent showing its saved file", () => {
+    const drawn = (status: string) => ({
+      type: "event_msg",
+      timestamp: "t",
+      payload: { type: "item_completed", item: { type: "Extension", kind: "image_gen.generation", status, result: "iVBOR…", savedPath: "/c/img/a.png" } },
+    });
+    expect(codexHistoryItems(drawn("completed"))).toEqual([{ kind: "assistant", text: "![](/c/img/a.png)", ts: "t" }]);
+    expect(codexHistoryItems(drawn("failed"))).toEqual([]);
+    expect(codexHistoryItems({ type: "event_msg", payload: { type: "token_count" } })).toEqual([]);
+  });
+
   it("are not read as Claude's, nor Claude's as Codex's", () => {
     expect(claudeHistoryItems({ type: "response_item", payload: msg("assistant", "x") })).toEqual([]);
     expect(codexHistoryItems({ type: "assistant", message: { content: [{ type: "text", text: "x" }] } })).toEqual([]);

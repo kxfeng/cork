@@ -404,6 +404,25 @@ export class WebServer {
       return;
     }
 
+    // A local image the conversation names — ![](/abs.png) in the agent's text,
+    // a file it sent the user — for the page to show. Images only: what the
+    // page asks for comes from a model's words, so nothing else is handed out.
+    if (url.pathname === "/api/image" && req.method === "GET") {
+      const want = url.searchParams.get("path") || "";
+      const type = IMAGE_EXTENSIONS[path.extname(want).toLowerCase()];
+      if (!path.isAbsolute(want) || !type) {
+        res.writeHead(400).end("not an image path");
+        return;
+      }
+      fs.stat(want, (err, st) => {
+        if (err || !st.isFile()) return void res.writeHead(404).end("no such image");
+        if (st.size > UPLOAD_MAX_BYTES) return void res.writeHead(413).end("too large");
+        res.writeHead(200, { "content-type": type, "cache-control": "private, max-age=3600" });
+        fs.createReadStream(want).pipe(res);
+      });
+      return;
+    }
+
     // An image pasted or dropped into the composer, saved where the channels
     // save theirs; the page puts its path into the message as ![](path), the
     // same form a Lark or Slack image reaches the agent in.
@@ -663,6 +682,15 @@ const IMAGE_TYPES: Record<string, string> = {
   "image/jpeg": ".jpg",
   "image/gif": ".gif",
   "image/webp": ".webp",
+};
+
+/** What /api/image serves, by extension. */
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
 };
 
 /** Read a small JSON body and hand it on; answers 400 itself when it is not JSON. */

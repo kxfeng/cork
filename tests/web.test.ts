@@ -152,6 +152,26 @@ describe("web terminal", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  describe("images the conversation names", () => {
+    it("serves a local image with the token, and nothing that is not an image", async () => {
+      await startServer();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cork-img-"));
+      const png = path.join(dir, "a.png");
+      fs.writeFileSync(png, "PNGDATA");
+      fs.writeFileSync(path.join(dir, "secret.txt"), "no");
+      const get = (p: string, h = auth()) => fetch(`${SELF}/api/image?path=${encodeURIComponent(p)}`, { headers: h });
+      expect((await fetch(`${SELF}/api/image?path=${encodeURIComponent(png)}`)).status).toBe(401);
+      const ok = await get(png);
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("content-type")).toBe("image/png");
+      expect(await ok.text()).toBe("PNGDATA");
+      expect((await get(path.join(dir, "secret.txt"))).status).toBe(400);
+      expect((await get("a.png")).status).toBe(400);
+      expect((await get(path.join(dir, "none.png"))).status).toBe(404);
+      fs.rmSync(dir, { recursive: true });
+    });
+  });
+
   describe("composer", () => {
     it("saves an uploaded image where the channels keep theirs, and only an image", async () => {
       await startServer();

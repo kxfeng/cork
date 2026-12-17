@@ -362,6 +362,12 @@
       .cm:hover > .t { opacity: 1; }
       .cm .h { font-size: 12px; color: var(--dim); margin-bottom: 4px; }
       .cm .b { overflow-wrap: anywhere; line-height: 1.65; font-size: 14px; }
+      /* An image the agent showed: as wide as it is, up to three quarters of the column and half the window, opened full size on a click. */
+      .cm .b img.mdimg {
+        display: block; max-width: 75%; max-height: 50vh; margin: 6px 0;
+        border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in;
+      }
+      .cm .b img.mdimg:not([src]) { width: 160px; height: 90px; background: var(--panel); }
       /* Typed here: a bubble on the right, as in Claude's apps. */
       .cm.user { display: flex; justify-content: flex-end; }
       .cm.user .b {
@@ -1413,8 +1419,10 @@
         String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
       // Model text is shown as Markdown, but never as live HTML: raw HTML in it is
-      // printed as text, a link only goes to http(s)/mailto, and an image — a
-      // local path, in a cork reply — is named rather than fetched.
+      // printed as text, and a link only goes to http(s)/mailto. An image is a
+      // local file the agent names: in the agent's own words it is shown (loaded
+      // through /api/image with the token, see loadImages), and so is a web
+      // image it links; anywhere else an image is only named.
       const md = typeof marked !== "undefined" ? new marked.Marked({ gfm: true, breaks: true }) : null;
       md?.use({
         renderer: {
@@ -1428,10 +1436,38 @@
             return `<a href="${esc(href)}"${t} target="_blank" rel="noopener noreferrer">${label}</a>`;
           },
           image({ href, text }) {
+            if (showImages && href && href.startsWith("/")) return imgTag(href, text);
+            // A web image the agent links: the browser loads it, sending no referrer.
+            if (showImages && /^https?:\/\//i.test(href || ""))
+              return `<img class="mdimg" src="${esc(href)}" alt="${esc(text || href)}" title="${esc(href)}" referrerpolicy="no-referrer" loading="lazy">`;
             return `<code>🖼 ${esc(text || href || "image")}</code>`;
           },
         },
       });
+      // Set while the agent's own text is rendered: only there do images show.
+      let showImages = false;
+      const IMG_EXT = /\.(png|jpe?g|gif|webp)$/i;
+      const imgTag = (p, alt) =>
+        `<img class="mdimg" data-path="${esc(p)}" alt="${esc(alt || p)}" title="${esc(p)}">`;
+
+      /** Fill in the images under `root`: fetched with the token, opened full size on a click. */
+      function loadImages(root) {
+        for (const img of root.querySelectorAll("img.mdimg[src]")) {
+          img.onclick = () => showImage(img.src);
+          img.onerror = () => img.replaceWith(Object.assign(document.createElement("code"), { textContent: `🖼 ${img.alt}` }));
+        }
+        for (const img of root.querySelectorAll("img.mdimg[data-path]:not([src])")) {
+          const p = img.dataset.path;
+          api(`/api/image?path=${encodeURIComponent(p)}`)
+            .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+            .then((b) => {
+              img.src = URL.createObjectURL(b);
+              img.onclick = () => showImage(img.src);
+            })
+            .catch(() => img.replaceWith(Object.assign(document.createElement("code"), { textContent: `🖼 ${p}` })));
+        }
+      }
+
       const renderMd = (text) => {
         if (!md) return `<p>${esc(text).replace(/\n/g, "<br>")}</p>`;
         try {
@@ -1474,7 +1510,13 @@
           const who = [it.sender, it.chat].filter(Boolean).map(esc).join(" · ");
           head = `<div class="h">Message from ${esc(it.source)}${who ? ` · ${who}` : ""}</div>`;
         }
-        el.innerHTML = `${head}<div class="b">${renderMd(it.text || "")}</div>${stamp}`;
+        showImages = it.kind === "assistant";
+        try {
+          el.innerHTML = `${head}<div class="b">${renderMd(it.text || "")}</div>${stamp}`;
+        } finally {
+          showImages = false;
+        }
+        loadImages(el);
         return el;
       }
 
@@ -1530,6 +1572,26 @@
         el.querySelector("summary").textContent = `Used ${parts.join(", ")}`;
       }
 
+      /** The images a call hands the user (Claude's SendUserFile), as paths; none for any other call. */
+      function sentImages(t) {
+        if (t.name !== "SendUserFile") return [];
+        let files = t.input?.files;
+        try {
+          files = JSON.parse(files);
+        } catch {}
+        return (Array.isArray(files) ? files : [files]).filter((f) => typeof f === "string" && f.startsWith("/") && IMG_EXT.test(f));
+      }
+
+      /** Images the agent sent the user, shown as the agent's own output after its call. */
+      function sentImagesEl(t, paths) {
+        const el = document.createElement("div");
+        el.className = "cm assistant";
+        const caption = typeof t.input?.caption === "string" && t.input.caption.trim() ? `<p>${esc(t.input.caption)}</p>` : "";
+        el.innerHTML = `<div class="b">${caption}${paths.map((p) => imgTag(p)).join("")}</div>`;
+        loadImages(el);
+        return el;
+      }
+
       /** The page's items as elements, with each run of tool calls folded into one. */
       function pageEls(items) {
         const out = [];
@@ -1539,8 +1601,14 @@
           run = [];
         };
         for (const it of items) {
-          if (it.kind === "tool") run.push(it);
-          else {
+          if (it.kind === "tool") {
+            run.push(it);
+            const imgs = sentImages(it);
+            if (imgs.length) {
+              flush();
+              out.push(sentImagesEl(it, imgs));
+            }
+          } else {
             flush();
             out.push(itemEl(it));
           }
