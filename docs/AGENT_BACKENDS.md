@@ -72,6 +72,11 @@ A session exposes:
 - `send(text)`: a user message. Queued by the backend while a turn runs.
 - `interrupt()`, `setModel(id)`, `listModels()`, `setEffort(level)`,
   `setPermissionMode(mode)`, `compact()`, `close()`.
+- `close()` ends the session's work as quitting the agent's own TUI would:
+  Claude's CLI process exits; Codex interrupts a turn in progress, then
+  unsubscribes from the thread (the shared daemon would otherwise run the turn
+  to its end). A shell command the turn already started is not killed — the
+  app-server has no call for that — but the turn takes no further step.
 - `id`: the backend's conversation id, persisted so the conversation resumes.
 - `transcriptPath()`: where the backend writes its own log (may be null).
 - `enableRemote(name)`: optional; make the session visible in the vendor's

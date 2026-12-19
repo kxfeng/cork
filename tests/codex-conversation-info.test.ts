@@ -100,3 +100,31 @@ describe("a message taken in", () => {
     expect(taken).toBe(1);
   });
 });
+
+describe("closing a Codex session", () => {
+  const start = () => {
+    const calls: string[] = [];
+    const { b } = backend((method) => {
+      calls.push(method);
+      if (method === "thread/resume") return { thread: { id: "t1", path: null } };
+      if (method === "turn/start") return { turn: { id: "turn1" } };
+      return {};
+    });
+    return { calls, session: b.start({ key: "k", resume: "t1", workspace: "/ws", permissionMode: "default" } as never) };
+  };
+
+  it("interrupts a turn in progress before letting go of the thread, as quitting Codex does", async () => {
+    const { calls, session } = start();
+    const s = await session;
+    await s.send("work");
+    await s.close();
+    expect(calls.slice(-2)).toEqual(["turn/interrupt", "thread/unsubscribe"]);
+  });
+
+  it("only lets go of an idle thread", async () => {
+    const { calls, session } = start();
+    await (await session).close();
+    expect(calls).not.toContain("turn/interrupt");
+    expect(calls.at(-1)).toBe("thread/unsubscribe");
+  });
+});

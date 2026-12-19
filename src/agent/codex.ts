@@ -720,6 +720,12 @@ export class CodexSession extends AgentSession {
     if (!this.open) return;
     try {
       const rpc = await this.backend.connection();
+      // Unsubscribing only stops cork listening: in the shared daemon a turn in
+      // progress runs on to its end (measured — its shell commands kept going).
+      // Ending the session ends its work, as quitting Codex's own TUI does.
+      if (this.activeTurn) {
+        await rpc.request("turn/interrupt", { threadId: this.id, turnId: this.activeTurn }).catch(() => {});
+      }
       await rpc.request("thread/unsubscribe", { threadId: this.id });
     } catch {
       // The connection is gone; the thread unloads on its own.
