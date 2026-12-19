@@ -87,7 +87,7 @@ Rules that will otherwise bite:
 - **Must be executable and not writable by others**, or cork ignores it (it
   runs as the daemon user).
 - **Built-ins win**, with one exception. `/status`, `/mention-off`,
-  `/mention-on`, `/pick`, `/model`, `/compact`, `/exit`, `/allow`,
+  `/mention-on`, `/pick`, `/model`, `/compact`, `/exit`, `/reset`, `/allow`,
   `/disallow`, `/autopilot` are matched first; a script by those names is
   dead weight. `/new` is the exception: a script named `new` replaces the
   built-in (which creates a group for one task), for an owner who wants their

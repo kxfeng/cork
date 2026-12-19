@@ -232,7 +232,8 @@ session records its backend in `session.json` (`agent`), defaulting to
 ## Commands
 
 `/pick`, `/model [n|name] [effort]`, `/compact`, `/exit`, `/status` work for every
-agent. `/new [claude|codex] <title>` creates a group for one task with a session
+agent. `/reset [claude|codex] [workspace]` starts the chat over in a new
+conversation, switching agent or workspace when named. `/new [claude|codex] <title>` creates a group for one task with a session
 on the default or named agent. `/screen` is gone.
 
 ## What went away

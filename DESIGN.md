@@ -472,6 +472,7 @@ Commands sent in chat (private or group) by an owner. Handled before routing to 
 | `/model [n\|name] <effort>` | Also set the reasoning effort (a trailing `low`/`medium`/`high`/…); alone it sets the effort only. Refused when the model does not take that level |
 | `/compact` | Have the agent compact the conversation now; reported when it starts and again when the agent says it is done (or after 10 minutes without word) |
 | `/exit` | End this session's agent; the record stays and the next message resumes the conversation. Refused while autopilot runs |
+| `/reset [claude\|codex] [workspace]` | Start the chat over: stop its agent and give it a new conversation id, on the named agent and workspace or the ones it has (`SessionManager.resetSession`). The chat's settings (allows, mention, notices, links) stay; the old conversation is left where its agent keeps it. Refused while autopilot runs |
 | `/mention-off` | Disable @bot requirement in group chat (requires @bot) |
 | `/mention-on` | Re-enable @bot requirement in group chat (requires @bot) |
 | `/allow @A @B` | Allow everyone the message @mentions (this bot excepted) into this chat. Replies in one line: `Allowed: A (ou_…) · already: B`, or `Already allowed: B` |

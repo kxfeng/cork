@@ -1183,6 +1183,34 @@ export class SessionManager extends EventEmitter {
     return "exited";
   }
 
+  /**
+   * Start this chat over in a new conversation, on the agent and workspace
+   * given, else the ones it has. Nothing is carried over to the new agent; the
+   * chat's own settings (who may talk, @-mention, notices, links) stay, and the
+   * old conversation stays wherever its agent keeps it. The next message starts
+   * the new one.
+   */
+  async resetSession(
+    key: string,
+    opts: { agent?: AgentKind; workspace?: string } = {}
+  ): Promise<{ ok: true; meta: SessionMeta } | { ok: false; reason: "autopilot" | "no-session" }> {
+    if (isRunning(loadAutopilot(key))) return { ok: false, reason: "autopilot" };
+    const session = this.sessions.get(key);
+    const meta = session?.meta ?? loadSession(key);
+    if (!meta) return { ok: false, reason: "no-session" };
+    if (session) await this.stopAgent(session);
+    const before = { agent: sessionAgent(meta), workspace: meta.workspace, sessionId: meta.sessionId };
+    meta.agent = opts.agent ?? before.agent;
+    if (opts.workspace) meta.workspace = opts.workspace;
+    meta.sessionId = uuidv4();
+    meta.claudeSessionStarted = false;
+    meta.lastActiveAt = new Date().toISOString();
+    saveSession(key, meta);
+    this.rememberId(key, meta);
+    logger.info("session reset", { key, before, agent: meta.agent, workspace: meta.workspace, sessionId: meta.sessionId });
+    return { ok: true, meta };
+  }
+
   /** Stop the turn in progress, if there is one. */
   async interrupt(key: string): Promise<void> {
     await this.agentOf(key)?.interrupt();

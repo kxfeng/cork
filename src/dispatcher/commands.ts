@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { Channel, CreatedChat, IncomingMessage } from "../channels/types.js";
 import type { SessionManager } from "../session/manager.js";
 import { collectStatus, formatStatusMarkdown } from "../session/status.js";
@@ -17,7 +18,8 @@ import { sessionDir } from "../session/store.js";
 import { formatDuration } from "../session/watcher.js";
 import { formatTokens } from "../session/transcript.js";
 import { parsePick, describeAnswer } from "../session/requests.js";
-import { isAgentKind, shownModels, type AgentKind, type ModelInfo } from "../agent/types.js";
+import { AGENT_KINDS, isAgentKind, shownModels, type AgentKind, type ModelInfo } from "../agent/types.js";
+import { resolveWorkspacePath } from "../config/loader.js";
 import { readableTime } from "../time.js";
 import { getLogger } from "../logger.js";
 
@@ -93,6 +95,10 @@ export async function handleCommand(
     const pick = isAgentKind(first) ? first : undefined;
     const title = pick ? rest.slice(first.length).trim() : rest;
     return handleNewChat(channel, message, sessionManager, pick ?? sessionManager.defaultAgent(), title);
+  }
+
+  if (text === "/reset" || text.startsWith("/reset ")) {
+    return handleReset(channel, message, sessionManager, text.slice("/reset".length).trim());
   }
 
   if (text === "/mention-off") {
@@ -522,6 +528,62 @@ async function handleExit(
         ? "ℹ️ Nothing is running here — the next message starts it again."
         : "⚠️ Autopilot is running here — `/ap stop` first, or it brings the session straight back";
   await sendCmdReply(channel, message, reply);
+  return { handled: true };
+}
+
+/**
+ * `/reset [agent] [workspace]` — this chat starts over in a new conversation,
+ * on another agent or in another workspace if named.
+ */
+async function handleReset(
+  channel: Channel,
+  message: IncomingMessage,
+  sessionManager: SessionManager,
+  arg: string
+): Promise<CommandResult> {
+  const session = await sessionFor(channel, message, sessionManager);
+  if (!session) return { handled: true };
+
+  let rest = arg;
+  const first = rest.split(/\s+/, 1)[0].toLowerCase();
+  const agent = isAgentKind(first) ? first : undefined;
+  if (agent) rest = rest.slice(first.length).trim();
+  let workspace: string | undefined;
+  if (rest) {
+    if (rest.split(/[\\/]/).includes("..")) {
+      await sendCmdReply(channel, message, "❌ Invalid path: '..' is not allowed.");
+      return { handled: true };
+    }
+    if (!/^[~/]/.test(rest)) {
+      await sendCmdReply(channel, message, `❌ Usage: \`/reset [${AGENT_KINDS.join("|")}] [workspace]\` — the workspace is an absolute or \`~/\` path.`);
+      return { handled: true };
+    }
+    workspace = resolveWorkspacePath(rest);
+    try {
+      fs.mkdirSync(workspace, { recursive: true });
+    } catch (err) {
+      await sendCmdReply(channel, message, `❌ Could not use ${workspace}: ${(err as Error).message}`);
+      return { handled: true };
+    }
+  }
+
+  const r = await sessionManager.resetSession(session.key, { agent, workspace });
+  if (!r.ok) {
+    await sendCmdReply(
+      channel,
+      message,
+      r.reason === "autopilot"
+        ? "⚠️ Autopilot is running here — `/ap stop` first."
+        : "ℹ️ No session here yet — say something first."
+    );
+    return { handled: true };
+  }
+  await sendCmdReply(
+    channel,
+    message,
+    `✅ Started over — the next message begins a new conversation.\n` +
+      `Agent: ${r.meta.agent}\nWorkspace: \`${r.meta.workspace}\`\nSession: \`${r.meta.sessionId}\``
+  );
   return { handled: true };
 }
 

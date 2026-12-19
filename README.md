@@ -136,6 +136,7 @@ Handled by the daemon, not by Claude, and only for **owners**:
 | `/model [name\|n] [effort]` | List models, or switch this session's model and/or reasoning effort |
 | `/compact` | Compact the conversation now |
 | `/exit` | End this session's agent; the next message resumes it |
+| `/reset [claude\|codex] [workspace]` | Start this chat over in a new conversation, optionally on another agent or in another workspace (an absolute or `~/` path, created if missing). The chat's settings stay; the old conversation is left where its agent keeps it |
 | `/pick …` | Answer what the agent is asking (a permission, a question): `/pick 2`, `/pick 1,3`, `/pick text …`, `/pick esc`; several questions separated by `;` |
 | `/mention-on` / `/mention-off` | Whether a group needs `@bot` |
 | `/allow @someone` / `/disallow @someone` | Let people or bots talk to the bot in this chat |
@@ -170,7 +171,7 @@ State lives under `~/.cork/`: `config.json` (created by `cork setup`), `env` (ex
 - `agent.<agent>.permissionMode` — the mode that agent's sessions start in, named as the agent names it. Claude: `auto`, `default` (Manual), `acceptEdits`, `plan`, `bypassPermissions`. Codex: `askForApproval`, `approveForMe`, `fullAccess`. Unset, it is the agent's full-access mode (`bypassPermissions` / `fullAccess`); a value that is not one of the agent's modes is logged as an error and treated as unset. In any other mode the agent asks before acting; the question is posted to chats with owner notices and answered with `/pick` (or in the web view). Cork's own tools never ask. The web view can change a running session's mode until it restarts.
 - `agent.default` — the agent new sessions run. `agent.claude.remoteControl` (on by default) makes Claude sessions visible in the Claude apps; `false` turns it off. Cork does not read Claude's own settings, and sets no effort level: the agent's default applies. `agent.codex.useDaemon: false` runs a private Codex app-server instead of Codex's shared daemon.
 - `owners` — may talk to the bot and run its commands. `allows` — may talk to it in every chat (`"*"` for anyone), served only in groups that have an owner in them.
-- `channels.lark.defaultMentionRequired` and `channels.slack.defaultMentionRequired` — set either to `false` to let new group sessions respond without an `@mention`. Each defaults to `true`. Existing sessions keep their saved setting. `cork session create --mentionRequired true|false` overrides the default, and `/mention-on` or `/mention-off` (Slack `!mention-on` or `!mention-off`) changes it for the current chat. Resetting a group with `/new` (Slack `!new`) reapplies the channel default. Threads follow their parent group's mention setting.
+- `channels.lark.defaultMentionRequired` and `channels.slack.defaultMentionRequired` — set either to `false` to let new group sessions respond without an `@mention`. Each defaults to `true`. Existing sessions keep their saved setting. `cork session create --mentionRequired true|false` overrides the default, and `/mention-on` or `/mention-off` (Slack `!mention-on` or `!mention-off`) changes it for the current chat. Threads follow their parent group's mention setting.
 
 Set a default model in `~/.claude/settings.json`, not with `ANTHROPIC_MODEL` in `env`, which would rewrite every existing session's model on restart.
 
