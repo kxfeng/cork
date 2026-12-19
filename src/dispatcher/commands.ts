@@ -301,10 +301,11 @@ async function handleNewChat(
     ownerNotices: true,
     agent,
   });
+  // The new group says it all: its greeting @-mentions the owner, and the chat
+  // it was asked from gets nothing on success (a failure is said above).
   await channel
     .sendReply(chat.chatId, NEW_CHAT_GREETING, { atUserIds: [message.senderId] })
     .catch((err) => logger.warn("greeting not sent", { chatId: chat.chatId, err: (err as Error).message }));
-  await sendCmdReply(channel, message, `✅ Created ${chat.link} · ${agent}`);
   return { handled: true };
 }
 

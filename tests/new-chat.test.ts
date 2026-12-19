@@ -60,7 +60,7 @@ function msg(text: string): IncomingMessage {
 }
 
 describe("/new", () => {
-  it("creates the group, greets the owner there, warms a session, and links it here", async () => {
+  it("creates the group, greets the owner there, warms a session, and says nothing here", async () => {
     const { mgr, backend } = fakeManager();
     const c = channel();
     const res = await handleCommand(c.ch, msg("/new Fix the build"), mgr);
@@ -69,7 +69,6 @@ describe("/new", () => {
     expect(c.created).toEqual([{ name: "Fix the build", owner: "ou_owner" }]);
     expect(c.sent).toEqual([
       { chatId: c.id(1), text: "How can I help you today?", at: ["ou_owner"] },
-      { chatId: "oc_here", text: `✅ Created [Cork · Fix the build](https://x/${c.id(1)}) · claude`, at: undefined },
     ]);
     const key = mgr.sessionKeyFor("lark", c.id(1))!;
     const meta = loadSession(key)!;
