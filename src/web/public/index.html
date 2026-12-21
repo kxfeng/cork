@@ -439,6 +439,7 @@
       .cm .files { margin-top: 6px; font-size: 11px; color: var(--dim); }
       .cm.note { text-align: center; font-size: 11px; color: var(--dim); }
       .cm.note.error { color: #ff998f; font-size: 13px; overflow-wrap: anywhere; }
+      .cm.note.error summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .cm.note details { text-align: left; }
       .cm.note summary { cursor: pointer; text-align: center; }
       .cm.note pre { white-space: pre-wrap; font-size: 12px; max-height: 50vh; overflow: auto; }
@@ -1536,9 +1537,11 @@
         const stamp = time ? `<div class="t">${esc(time)}</div>` : "";
         if (it.kind === "note") {
           if (it.level === "error") el.classList.add("error");
+          // Even a single-line error can be clipped on a narrow screen.
+          const detail = it.detail || (it.level === "error" ? it.text : "");
           el.innerHTML =
-            (it.detail
-              ? `<details><summary>— ${esc(it.text)} —</summary><pre>${esc(it.detail)}</pre></details>`
+            (detail
+              ? `<details><summary>— ${esc(it.text)} —</summary><pre>${esc(detail)}</pre></details>`
               : `— ${esc(it.text)} —`) + stamp;
           return el;
         }
