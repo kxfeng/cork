@@ -143,9 +143,13 @@ Handled by the daemon, not by Claude, and only for **owners**:
 
 People let in by `/allow` or the `allows` config can talk to the bot but not command it; the agent sees them as a `guest` and asks the owner before anything risky. Everyone else is turned away.
 
+In the web session list, click the **•••** menu or right-click a row and choose **Switch to Codex** or **Switch to Claude**. This starts a new conversation in the same session and workspace. The previous transcript stays on disk. Finish the current turn and stop autopilot before switching.
+
 ### Your own slash commands
 
 An executable in `~/.cork/commands` becomes a command named after the file — `~/.cork/commands/deploy` answers `/deploy`, runs in the daemon without a model turn, and its stdout is posted back. `chmod +x` and it is live. The `cork` skill injected into every session describes the contract, so asking Claude to write one works. Built-in commands win over a script of the same name, except `/new`: a `new` script replaces the built-in.
+
+Scripts can use the local web API with the token in `~/.cork/web-token` as a Bearer token. `GET /api/session/status?session=<CORK_SESSION_KEY>` returns the agent, sessionId, workspace and available transcript path. `POST /api/session/agent` takes JSON with `session` (the Cork key), `agent`, and optionally `ifSessionId` to avoid resetting a changed conversation. It starts a fresh conversation using the same reset operation as `/reset`. `POST /api/session/send` takes `session` and `text` for direct agent input. Script stdout remains a chat reply.
 
 ## Configuration
 

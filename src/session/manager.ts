@@ -1211,6 +1211,26 @@ export class SessionManager extends EventEmitter {
     return { ok: true, meta };
   }
 
+  /** Like /reset with an explicit agent, but only switch an idle session. */
+  private readonly switching = new Set<string>();
+
+  async switchAgent(key: string, agent: AgentKind): Promise<string | undefined> {
+    const session = this.getSessionByKey(key);
+    if (!session || session.meta.linkTo) return "Session unavailable.";
+    if (this.switching.has(key)) return "Already switching agents.";
+    if (sessionAgent(session.meta) === agent) return "This agent is already selected.";
+    if (session.state === "starting" || this.sessionActivity(key) !== "free" || session.messageQueue.length)
+      return "Wait for the current turn to finish or stop the session first.";
+    this.switching.add(key);
+    try {
+      const result = await this.resetSession(key, { agent });
+      if (!result.ok) return result.reason === "autopilot" ? "Stop autopilot first." : "Session unavailable.";
+      this.startSessionByKey(key, { byUser: true });
+    } finally {
+      this.switching.delete(key);
+    }
+  }
+
   /** Stop the turn in progress, if there is one. */
   async interrupt(key: string): Promise<void> {
     await this.agentOf(key)?.interrupt();

@@ -315,8 +315,8 @@ export class WebServer {
         return;
       }
       const sessions = this.sessions;
-      (sessions ? sessions.conversationInfo(key, meta) : Promise.resolve({ usage: undefined }))
-        .then((info) => collectStatus(key, meta, info.usage))
+      (sessions ? sessions.conversationInfo(key, meta) : Promise.resolve({ usage: undefined, transcript: undefined }))
+        .then((info) => ({ ...collectStatus(key, meta, info.usage), transcript: info.transcript }))
         .then((status) => {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify(status));
@@ -597,6 +597,32 @@ export class WebServer {
         }
         logger.info("web session input", { kind: typed, key: msg.session, ok });
         res.writeHead(ok ? 204 : 409).end(ok ? undefined : typed === "send" ? "no such session" : "no longer waiting");
+      });
+      return;
+    }
+
+    if (url.pathname === "/api/session/agent" && req.method === "POST") {
+      readJson<{ session?: string; agent?: string; ifSessionId?: string }>(req, res, async (msg) => {
+        if (typeof msg?.session !== "string" || !msg.session || !isAgentKind(msg.agent)) {
+          res.writeHead(400).end("A session and valid agent are required.");
+          return;
+        }
+        if (!this.sessions) {
+          res.writeHead(503).end("Session manager unavailable.");
+          return;
+        }
+        try {
+          if (msg.ifSessionId !== undefined && this.sessions.getSessionByKey(msg.session)?.meta.sessionId !== msg.ifSessionId) {
+            res.writeHead(409).end("Conversation changed. Refresh and try again.");
+            return;
+          }
+          const error = await this.sessions.switchAgent(msg.session, msg.agent);
+          if (error) res.writeHead(409).end(error);
+          else res.writeHead(204).end();
+        } catch (err) {
+          logger.error("agent switch failed", { err });
+          res.writeHead(500).end("Could not switch agents.");
+        }
       });
       return;
     }

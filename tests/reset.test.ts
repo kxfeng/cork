@@ -42,6 +42,47 @@ afterEach(() => {
   fs.rmSync(process.env.CORK_DIR!, { recursive: true, force: true });
 });
 
+describe("web agent switch", () => {
+  it("keeps the chat and starts another agent without importing prior context", async () => {
+    const { mgr, key, agent, backend } = await running();
+    const old = loadSession(key)!;
+    expect(await mgr.switchAgent(key, "codex")).toBeUndefined();
+    await settle();
+    expect(agent.closed).toBe(true);
+    expect(loadSession(key)).toMatchObject({
+      agent: "codex", workspace: old.workspace, chatId: old.chatId,
+    });
+    expect(loadSession(key)!.sessionId).not.toBe(old.sessionId);
+    expect(backend.sessionFor(key)?.sent).toEqual([]);
+    expect(await mgr.switchAgent(key, "codex")).toMatch(/already/);
+    expect(await mgr.switchAgent(key, "claude")).toBeUndefined();
+    await settle();
+    expect(loadSession(key)?.agent).toBe("claude");
+  });
+
+  it("switches a web-only session without adding chat tools", async () => {
+    const { mgr, backend } = fakeManager();
+    const { key } = mgr.createLocalSession({ name: "Local" });
+    await settle();
+    expect(await mgr.switchAgent(key, "codex")).toBeUndefined();
+    await settle();
+    const start = backend.starts.at(-1)!;
+    expect(start.mcp).toBeUndefined();
+    expect(start.instructions).toBeUndefined();
+    expect(loadSession(key)).toMatchObject({ agent: "codex", chatName: "Local", keepAlive: true });
+  });
+
+  it("leaves running work and autopilot alone", async () => {
+    const { mgr, key, agent } = await running();
+    const busy = vi.spyOn(agent, "busy").mockReturnValue(true);
+    expect(await mgr.switchAgent(key, "codex")).toMatch(/current turn/);
+    busy.mockRestore();
+    saveAutopilot(key, { state: "running" } as never);
+    expect(await mgr.switchAgent(key, "codex")).toMatch(/autopilot/);
+    expect(agent.closed).toBe(false);
+  });
+});
+
 describe("/reset", () => {
   it("stops the agent and gives the chat a new conversation, keeping its settings", async () => {
     const { mgr, key, agent } = await running();

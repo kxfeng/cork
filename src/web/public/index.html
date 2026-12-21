@@ -80,6 +80,14 @@
       /* Agent and channel, as one-colour marks after the name. */
       .s .ic { flex: none; display: flex; gap: 6px; color: var(--dim); opacity: 0.55; transition: opacity 0.12s; }
       .s:hover .ic, .s.on .ic { opacity: 1; }
+      .s .more {
+        flex: none; border: 0; padding: 0; width: 22px; height: 20px;
+        background: transparent; color: var(--dim); cursor: pointer; border-radius: 4px;
+      }
+      .s .more:hover, .s .more:focus-visible { color: var(--fg); background: #ffffff18; }
+      @media (hover: hover) {
+        .s:not(:hover):not(:focus-within) .more { opacity: 0; }
+      }
       .s .ic svg { width: 13px; height: 13px; display: block; }
       main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
       #bar {
@@ -1317,7 +1325,12 @@
           const name = (s.isThread ? "⤷ " : "") + s.chatName;
           el.innerHTML =
             `<div class="n"><i class="dot${s.alive ? " live" : ""}"></i><span class="nm">${escapeHtml(name)}</span>` +
-            `<span class="ic">${iconFor(s.agent || "claude")}${iconFor(s.channel)}</span></div>`;
+            `<span class="ic">${iconFor(s.agent || "claude")}${iconFor(s.channel)}</span>` +
+            `<button class="more" type="button" aria-label="Session actions" title="Session actions">•••</button></div>`;
+          el.querySelector(".more").onclick = (e) => {
+            e.stopPropagation();
+            showMenu(e, s);
+          };
           // A stopped session opens too — dimmed, but reachable, so it can be
           // started (or dropped) from here rather than only from its chat.
           el.onclick = () => openSession(s);
@@ -1347,6 +1360,8 @@
         // Only a local session can be renamed — a chat's title is the
         // platform's, and cork overwrites it on the next message either way.
         if (s.channel === "local") add("Rename", () => renameSession(s));
+        const target = s.agent === "codex" ? "claude" : "codex";
+        add("Switch to " + ICON_NAMES[target] + "…", () => switchAgent(s, target));
         add("Delete", async () => {
           const label = s.chatName + (s.isThread ? " ⤷ thread" : "");
           if (await confirmDelete(label, s.channel === "local")) dropSession(s.key);
@@ -1358,8 +1373,9 @@
         m.style.left = "0px";
         m.style.top = "0px";
         const r = m.getBoundingClientRect();
-        m.style.left = Math.min(e.clientX, window.innerWidth - r.width - 6) + "px";
-        m.style.top = Math.min(e.clientY, window.innerHeight - r.height - 6) + "px";
+        const anchor = e.currentTarget.closest(".more")?.getBoundingClientRect();
+        m.style.left = Math.min(anchor?.left ?? e.clientX, window.innerWidth - r.width - 6) + "px";
+        m.style.top = Math.min(anchor?.bottom ?? e.clientY, window.innerHeight - r.height - 6) + "px";
       }
 
       function hideMenu() {
@@ -1376,6 +1392,25 @@
       });
       window.addEventListener("resize", hideMenu);
       $("list").addEventListener("scroll", hideMenu);
+
+      async function switchAgent(s, agent) {
+        const label = "Switch to " + ICON_NAMES[agent];
+        if (!(await dialog({
+          title: label + "?",
+          html: `Start a new conversation in <b>${escapeHtml(s.chatName)}</b> with the same workspace. ` +
+            "The previous transcript stays on disk. The new agent starts without the previous context.",
+          ok: label,
+        }))) return;
+        try {
+          const r = await act("agent", s.key, { agent });
+          if (!r.ok) throw new Error(await r.text());
+          await refresh();
+          const updated = sessions.find((row) => row.key === s.key);
+          if (updated && current === s.key) openSession(updated);
+        } catch (err) {
+          dialog({ title: "Could not switch agents", html: escapeHtml(err.message) });
+        }
+      }
 
       /** Retitle a local session. Same dialog as create, with the workspace
        *  shown but fixed — moving a session is a different operation. */

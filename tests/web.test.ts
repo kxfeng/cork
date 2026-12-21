@@ -152,6 +152,20 @@ describe("web terminal", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("authenticates, validates and reports conflicts when switching agents", async () => {
+    const switchAgent = vi.fn().mockResolvedValueOnce("Busy").mockResolvedValueOnce(undefined);
+    await startServer({}, { switchAgent });
+    const post = (agent: string, headers = auth(ours())) => fetch(api("/api/session/agent"), {
+      method: "POST", headers, body: JSON.stringify({ session: KEY, agent }),
+    });
+    expect((await post("codex", ours())).status).toBe(401);
+    expect((await post("unknown")).status).toBe(400);
+    expect(switchAgent).not.toHaveBeenCalled();
+    expect((await post("codex")).status).toBe(409);
+    expect((await post("codex")).status).toBe(204);
+    expect(switchAgent).toHaveBeenCalledWith(KEY, "codex");
+  });
+
   describe("images the conversation names", () => {
     it("serves a local image with the token, and nothing that is not an image", async () => {
       await startServer();
@@ -444,6 +458,22 @@ describe("web terminal", () => {
       fetch(api(`/api/session/status${qs}`), {
         headers: ours(auth(headers)),
       });
+
+    it("reports the transcript path and rejects a stale session id", async () => {
+      const switchAgent = vi.fn();
+      await startServer({}, {
+        getSessionByKey: () => undefined,
+        conversationInfo: async () => ({ transcript: "/tmp/test.jsonl" }),
+        switchAgent,
+      });
+      expect(await (await get(`?session=${KEY}`)).json()).toMatchObject({ sessionId: "s1", transcript: "/tmp/test.jsonl" });
+      const r = await fetch(api("/api/session/agent"), {
+        method: "POST", headers: auth(ours()),
+        body: JSON.stringify({ session: KEY, agent: "codex", ifSessionId: "old" }),
+      });
+      expect(r.status).toBe(409);
+      expect(switchAgent).not.toHaveBeenCalled();
+    });
 
     it("answers for a session the daemon never loaded", async () => {
       // The Info button is reachable for a stopped session, so this has to read
