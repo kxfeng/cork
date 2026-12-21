@@ -34,11 +34,10 @@ function userItems(blocks: ContentBlock[], meta: MessageMetadata | undefined, ts
       continue;
     }
     flush();
-    const label = kind === "agents_md.instructions"
-      ? "AGENTS.md instructions · agents_md.instructions"
-      : typeof kind === "string" && kind ? kind : "Unclassified";
-    const detail = text.trim() || `[${block?.type || "Non-text content"}]`;
-    items.push({ kind: "note", text: label, detail, ts });
+    // Only explicitly supported context belongs in the conversation.
+    if (kind === "agents_md.instructions" && text.trim()) {
+      items.push({ kind: "note", text: "AGENTS.md instructions", detail: text.trim(), ts });
+    }
   }
   flush();
   return items;

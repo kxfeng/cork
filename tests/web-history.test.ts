@@ -220,7 +220,7 @@ describe("a Codex rollout's rows", () => {
     expect(codexHistoryItems({ type: "turn_context", payload: { model: "gpt" } })).toEqual([]);
   });
 
-  it("folds every other block, keeping adjacent user text and the original order", () => {
+  it("only folds AGENTS.md instructions and preserves user text order", () => {
     const env = "<environment_context>cwd</environment_context>";
     expect(item(user(
       ["# AGENTS.md instructions", "agents_md.instructions", "agents_md"],
@@ -230,20 +230,16 @@ describe("a Codex rollout's rows", () => {
       ["<channel source=\"test\">hi</channel>", "future.kind", "user"],
       ["last", "user.text", "user"],
     ))).toMatchObject([
-      { kind: "note", text: "AGENTS.md instructions · agents_md.instructions", detail: "# AGENTS.md instructions" },
-      { kind: "note", text: "environments.environment_context", detail: env },
+      { kind: "note", text: "AGENTS.md instructions", detail: "# AGENTS.md instructions" },
       { kind: "user", text: env + "\nsecond" },
-      { kind: "note", detail: "injected" },
-      { kind: "note", detail: "<channel source=\"test\">hi</channel>" },
       { kind: "user", text: "last" },
     ]);
   });
 
-  it("keeps unmarked and partially marked input expandable", () => {
-    expect(item(msg("user", "old"))).toMatchObject([{ kind: "note", detail: "old" }]);
-    expect(item(user(["a", "user.text"], ["b", undefined, "user"]))).toMatchObject([
-      { kind: "note", detail: "a" }, { kind: "note", detail: "b" },
-    ]);
+  it("hides unmarked, partially marked and unknown context even when the text looks like instructions", () => {
+    expect(item(msg("user", "old"))).toEqual([]);
+    expect(item(user(["a", "user.text"], ["b", undefined, "user"]))).toEqual([]);
+    expect(item(user(["# AGENTS.md instructions", "future.kind", "harness"]))).toEqual([]);
   });
 
   it("give an image Codex drew as the agent showing its saved file", () => {
