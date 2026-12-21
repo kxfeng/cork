@@ -438,6 +438,7 @@
       .cm .b ul, .cm .b ol { margin: 0 0 8px; padding-left: 22px; }
       .cm .files { margin-top: 6px; font-size: 11px; color: var(--dim); }
       .cm.note { text-align: center; font-size: 11px; color: var(--dim); }
+      .cm.note.error { color: #ff998f; font-size: 13px; overflow-wrap: anywhere; }
       .cm.note details { text-align: left; }
       .cm.note summary { cursor: pointer; text-align: center; }
       .cm.note pre { white-space: pre-wrap; font-size: 12px; max-height: 50vh; overflow: auto; }
@@ -1534,6 +1535,7 @@
         const time = fmtTime(it.ts);
         const stamp = time ? `<div class="t">${esc(time)}</div>` : "";
         if (it.kind === "note") {
+          if (it.level === "error") el.classList.add("error");
           el.innerHTML =
             (it.detail
               ? `<details><summary>— ${esc(it.text)} —</summary><pre>${esc(it.detail)}</pre></details>`

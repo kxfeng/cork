@@ -19,7 +19,7 @@ export function claudeHistoryItems(row: Record<string, unknown>): HistoryItem[] 
     return att?.type === "queued_command" && typeof att.prompt === "string" ? userItems(att.prompt, false, ts) : [];
   }
 
-  const message = row.message as { content?: unknown } | undefined;
+  const message = row.message as { content?: unknown; model?: unknown } | undefined;
   if (!message) return [];
 
   if (row.type === "user") {
@@ -31,24 +31,36 @@ export function claudeHistoryItems(row: Record<string, unknown>): HistoryItem[] 
   // Claude Code writes `<synthetic>` assistant rows of its own — "No response
   // requested." after a turn cut short, and the like. The model never said them.
   if (row.type === "assistant") {
-    if ((message as { model?: unknown }).model === "<synthetic>") return [];
+    // API errors are synthetic too, but explain why a turn stopped.
+    if (row.isApiErrorMessage === true) {
+      const body = textContent(message.content).trim();
+      const code = typeof row.error === "string" ? row.error.trim() : "";
+      const first = body.split(/\r?\n/, 1)[0];
+      const summary = first.length > 200 ? first.slice(0, 200) + "…" : first;
+      const detail = [body, code && `Error code: ${code}`].filter(Boolean).join("\n\n");
+      return [{
+        kind: "note", level: "error", ts,
+        text: summary ? `Claude API error: ${summary}` : "Claude API error",
+        ...(detail && detail !== summary ? { detail } : {}),
+      }];
+    }
+    if (message.model === "<synthetic>") return [];
     return assistantItems(message.content, ts);
   }
   return [];
 }
 
+function textContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((b) => b?.type === "text" && typeof b.text === "string" ? b.text : "")
+    .filter(Boolean)
+    .join("\n");
+}
+
 function userItems(content: unknown, isMeta: boolean, ts?: string): HistoryItem[] {
-  const text =
-    typeof content === "string"
-      ? content
-      : Array.isArray(content)
-        ? content
-            .map((b: { type?: string; text?: string }) =>
-              b?.type === "text" ? b.text ?? "" : b?.type === "image" ? "[image]" : ""
-            )
-            .filter(Boolean)
-            .join("\n")
-        : "";
+  const text = textContent(content);
   if (!text.trim()) return []; // tool results, which carry no text block
 
   if (text.startsWith(SUMMARY_PREFIX)) return [];

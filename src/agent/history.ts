@@ -12,7 +12,7 @@ export type HistoryItem =
   | { kind: "channel"; text: string; ts?: string; source: string; sender?: string; chat?: string }
   | { kind: "assistant"; text: string; ts?: string }
   | { kind: "tool"; ts?: string; name: string; input: Record<string, string> }
-  | { kind: "note"; text: string; ts?: string; detail?: string };
+  | { kind: "note"; text: string; ts?: string; detail?: string; level?: "error" };
 
 /**
  * Something said to the agent: a chat message when it is nothing but

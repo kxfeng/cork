@@ -94,6 +94,29 @@ describe("rowItems", () => {
     expect(item.input.content).toContain("6000 more characters");
   });
 
+  it("keeps Claude API errors in place with the first line visible and full details expandable", () => {
+    const row = assistant([{ type: "text", text: "Subscription unavailable" }, { type: "text", text: "Check billing." }]);
+    const raw = JSON.stringify({
+      ...row, message: { ...row.message, model: "<synthetic>" },
+      isApiErrorMessage: true, error: "oauth_org_not_allowed",
+    });
+    expect(rowItems(raw)).toEqual([{
+      kind: "note", level: "error", ts: row.timestamp,
+      text: "Claude API error: Subscription unavailable",
+      detail: "Subscription unavailable\nCheck billing.\n\nError code: oauth_org_not_allowed",
+    }]);
+  });
+
+  it("keeps long single-line errors expandable and avoids repeating short errors", () => {
+    const error = (content: string) => rowItems(JSON.stringify({
+      type: "assistant", isApiErrorMessage: true, message: { content },
+    }));
+    expect(error("Offline")).toEqual([{ kind: "note", level: "error", text: "Claude API error: Offline" }]);
+    expect(error("x".repeat(250))[0]).toMatchObject({
+      text: "Claude API error: " + "x".repeat(200) + "…", detail: "x".repeat(250),
+    });
+  });
+
   it("leaves out the rows Claude Code writes in the model's place", () => {
     const row = assistant([{ type: "text", text: "No response requested." }]);
     (row.message as Record<string, unknown>).model = "<synthetic>";
