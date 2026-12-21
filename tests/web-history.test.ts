@@ -175,18 +175,52 @@ describe("a Codex rollout's rows", () => {
   const item = (payload: object) => codexHistoryItems({ type: "response_item", timestamp: "t", payload });
   const msg = (role: string, text: string) => ({ type: "message", role, content: [{ type: "input_text", text }] });
 
-  it("gives what was said, the reply, tool calls and compactions; not Codex's own context blocks", () => {
-    expect(item(msg("user", "hello"))).toEqual([{ kind: "user", text: "hello", ts: "t" }]);
-    expect(item(msg("user", '<channel source="cork-channel" sender="Ann">\nhi\n</channel>'))).toMatchObject([
+  const user = (...blocks: [string, string?, string?][]) => ({
+    type: "message", role: "user",
+    content: blocks.map(([text]) => ({ type: "input_text", text })),
+    internal_chat_message_metadata_passthrough: {
+      content_item_kinds: blocks.map(([, kind]) => kind),
+      content_item_metadata: blocks.map(([, , type]) => ({ provenance: { type } })),
+    },
+  });
+
+  it("shows verified input, replies, tool calls and compactions", () => {
+    expect(item(user(["hello", "user.text", "user"]))).toEqual([{ kind: "user", text: "hello", ts: "t" }]);
+    expect(item(user(['<channel source="cork-channel" sender="Ann">\nhi\n</channel>', "user.text", "user"]))).toMatchObject([
       { kind: "channel", text: "hi", sender: "Ann" },
     ]);
     expect(item(msg("assistant", "done"))).toEqual([{ kind: "assistant", text: "done", ts: "t" }]);
-    expect(item(msg("user", "<environment_context>\ncwd\n</environment_context>"))).toEqual([]);
     expect(item({ type: "function_call", name: "shell", arguments: '{"command":"ls"}' })).toEqual([
       { kind: "tool", ts: "t", name: "shell", input: { command: "ls" } },
     ]);
     expect(codexHistoryItems({ type: "compacted" })).toMatchObject([{ kind: "note", text: "Conversation compacted" }]);
     expect(codexHistoryItems({ type: "turn_context", payload: { model: "gpt" } })).toEqual([]);
+  });
+
+  it("folds every other block, keeping adjacent user text and the original order", () => {
+    const env = "<environment_context>cwd</environment_context>";
+    expect(item(user(
+      ["# AGENTS.md instructions", "agents_md.instructions", "agents_md"],
+      [env, "environments.environment_context", "harness"],
+      [env, "user.text", "user"], ["second", "user.text", "user"],
+      ["injected", "user.text", "harness"],
+      ["<channel source=\"test\">hi</channel>", "future.kind", "user"],
+      ["last", "user.text", "user"],
+    ))).toMatchObject([
+      { kind: "note", text: "AGENTS.md instructions · agents_md.instructions", detail: "# AGENTS.md instructions" },
+      { kind: "note", text: "environments.environment_context", detail: env },
+      { kind: "user", text: env + "\nsecond" },
+      { kind: "note", detail: "injected" },
+      { kind: "note", detail: "<channel source=\"test\">hi</channel>" },
+      { kind: "user", text: "last" },
+    ]);
+  });
+
+  it("keeps unmarked and partially marked input expandable", () => {
+    expect(item(msg("user", "old"))).toMatchObject([{ kind: "note", detail: "old" }]);
+    expect(item(user(["a", "user.text"], ["b", undefined, "user"]))).toMatchObject([
+      { kind: "note", detail: "a" }, { kind: "note", detail: "b" },
+    ]);
   });
 
   it("give an image Codex drew as the agent showing its saved file", () => {
