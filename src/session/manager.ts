@@ -17,7 +17,7 @@ import {
   type SessionMeta,
 } from "./store.js";
 import { resolveWorkspacePath } from "../config/loader.js";
-import { transcriptPath, lastConversationAt, formatModelName } from "./transcript.js";
+import { transcriptPath, lastConversationAt, formatModelName, modelSeries } from "./transcript.js";
 import { checkLink, checkUnlink, type LinkCheck, type LinkRecord } from "./links.js";
 import type { CorkConfig } from "../config/schema.js";
 import type { AllowsChange, IncomingMessage, MentionRef } from "../channels/types.js";
@@ -170,6 +170,25 @@ export function formatMentions(mentions: MentionRef[]): string {
  * so the watcher wants a reply to it — hence the explicit empty reply for the
  * common case of nothing to carry on with.
  */
+/**
+ * The agent's models, older ones of a series kept off the lists, and the one in
+ * use among them even when the agent does not list it (a model newer than its
+ * CLI, or one since withdrawn).
+ */
+async function modelsOf(agent: AgentSession): Promise<ModelInfo[]> {
+  const listed = await agent.listModels();
+  const series = listed.map((m) => modelSeries(m.model ?? m.id));
+  const models = listed.map((m, i) => {
+    const s = series[i];
+    const older = s && series.some((n, j) =>
+      n?.family === s.family && !listed[j].hidden && (n.major - s.major || n.minor - s.minor) > 0);
+    return older ? { ...m, hidden: true } : m;
+  });
+  const id = agent.currentModel();
+  if (!id || models.some((m) => m.current)) return models;
+  return [...models, { id, label: formatModelName(id), current: true }];
+}
+
 /** The model each agent's evaluator runs on; absent means the agent's own default. */
 const EVALUATOR_MODEL: Record<AgentKind, (c: CorkConfig) => string | undefined> = {
   claude: (c) => c.autopilot.evaluatorModel,
@@ -1022,7 +1041,7 @@ export class SessionManager extends EventEmitter {
     const agent = this.agentOf(key);
     if (!agent) return { ok: false, reason: "the session could not be started" };
     try {
-      return { ok: true, models: await agent.listModels() };
+      return { ok: true, models: await modelsOf(agent) };
     } catch (err) {
       return { ok: false, reason: (err as Error).message };
     }
@@ -1109,7 +1128,7 @@ export class SessionManager extends EventEmitter {
   } | null> {
     const agent = this.agentOf(key);
     if (!agent) return null;
-    const models = await agent.listModels().catch(() => [] as ModelInfo[]);
+    const models = await modelsOf(agent).catch(() => [] as ModelInfo[]);
     const current = models.find((m) => m.current);
     return {
       models: shownModels(models).map((m) => ({ id: m.id, label: formatModelName(m.model ?? m.id) })),

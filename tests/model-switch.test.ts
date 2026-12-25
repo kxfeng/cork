@@ -12,6 +12,7 @@ vi.hoisted(() => {
 
 import fs from "node:fs";
 import { fakeManager, settle, type FakeSession } from "./helpers/fake-agent.js";
+import { shownModels } from "../src/agent/types.js";
 
 const MODELS = [
   { id: "opus-5", label: "Opus", description: "Best for everyday", efforts: ["low", "medium", "high"], defaultEffort: "high" },
@@ -113,6 +114,36 @@ describe("listing the models a session can reach", () => {
       ["sonnet-5-1m", false],
     ]);
     expect(mgr.currentModel(key)).toBe("opus-5");
+  });
+
+  it("adds the model in use when the agent does not list it", async () => {
+    const { mgr, key, agent } = await running();
+    agent.model = "claude-opus-9-1";
+    const r = await mgr.listModels(key);
+    expect(r.ok && r.models.at(-1)).toEqual({ id: "claude-opus-9-1", label: "Opus 9.1", current: true });
+    expect(await mgr.switchModel(key, "opus 9.1")).toEqual({ ok: true, model: "Opus 9.1", already: true });
+    // Gone again once the session is on a listed one.
+    await mgr.switchModel(key, "opus-5");
+    const after = await mgr.listModels(key);
+    expect(after.ok && after.models.map((m) => m.id)).toEqual(MODELS.map((m) => m.id));
+  });
+
+  it("shows the newest of each series, plus the one in use", async () => {
+    const { mgr, key, agent } = await running();
+    const ids = ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-10", "claude-sonnet-5-9", "claude-sonnet-4-20250514", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"];
+    vi.spyOn(agent, "listModels").mockImplementation(async () =>
+      ids.map((id) => ({ id, label: id, current: id === agent.model }))
+    );
+    const shown = async () => {
+      const r = await mgr.listModels(key);
+      return r.ok ? shownModels(r.models).map((m) => m.id) : [];
+    };
+    const newest = ["claude-opus-5-6", "claude-sonnet-5-10", "gpt-6.2-sol", "gpt-6-luna"];
+    agent.model = "claude-opus-5-6";
+    expect(await shown()).toEqual(newest);
+    // An older one is off the list, not out of reach, and shows while in use.
+    expect(await mgr.switchModel(key, "claude-opus-5-5")).toMatchObject({ ok: true });
+    expect(await shown()).toEqual(["claude-opus-5-6", "claude-opus-5-5", ...newest.slice(1)]);
   });
 
   it("says why when the agent cannot list them", async () => {

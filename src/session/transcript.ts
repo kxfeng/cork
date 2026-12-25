@@ -253,13 +253,20 @@ export async function readLatestUsage(
 function parseModelId(
   modelId: string
 ): { family: string; major: number; minor: number } | null {
-  const m = modelId.match(/^claude-([a-z]+)-(\d+)(?:-(\d+))?/i);
+  const m = modelId.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?/i);
   if (!m) return null;
   return {
     family: m[1].toLowerCase(),
     major: Number(m[2]),
     minor: m[3] ? Number(m[3]) : 0,
   };
+}
+
+/** A model's series and its version within it: `claude-opus-5-5` → opus 5.5, `gpt-6.2-sol` → sol 6.2. */
+export function modelSeries(modelId: string): { family: string; major: number; minor: number } | null {
+  const gpt = modelId.match(/^gpt-(\d+)(?:\.(\d+))?-([a-z].*)$/i);
+  if (gpt) return { family: `gpt-${gpt[3].toLowerCase()}`, major: Number(gpt[1]), minor: Number(gpt[2] ?? 0) };
+  return parseModelId(modelId);
 }
 
 /** Pretty model id (`claude-opus-4-7` → `Opus 4.7`, `claude-opus-5` → `Opus 5`, `gpt-6.3-astra` → `GPT-6.3-Astra`). */

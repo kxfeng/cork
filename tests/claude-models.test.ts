@@ -14,10 +14,10 @@ const SUPPORTED = [
   { value: "claude-haiku-4-5", displayName: "Haiku 4.5", description: "Old", overflow: true, supportsEffort: false },
 ];
 
-async function session(settings?: () => Promise<unknown>) {
+async function session(settings?: () => Promise<unknown>, init = true) {
   const q = {
     async *[Symbol.asyncIterator]() {
-      yield { type: "system", subtype: "init", model: "claude-opus-5-5" };
+      if (init) yield { type: "system", subtype: "init", model: "claude-opus-5-5" };
       await new Promise(() => {});
     },
     supportedModels: async () => SUPPORTED,
@@ -39,6 +39,12 @@ describe("Claude's model list", () => {
     expect(models[3]).toMatchObject({ id: "claude-opus-4-8", hidden: true });
     expect(models[3].model).toBeUndefined();
     expect(models[4].efforts).toEqual([]);
+  });
+
+  it("marks the current model before the first turn, when only the CLI's settings name it", async () => {
+    const s = await session(async () => ({ applied: { model: "claude-fable-5-2" } }), false);
+    expect((await s.listModels()).find((m) => m.current)?.id).toBe("fable");
+    expect(s.currentModel()).toBe("claude-fable-5-2");
   });
 
   it("reads the effort from the CLI, falling back to the one cork set", async () => {

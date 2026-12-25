@@ -427,12 +427,15 @@ export class ClaudeSession extends AgentSession {
     const models = (await this.q.supportedModels()) as Array<
       Awaited<ReturnType<Query["supportedModels"]>>[number] & { overflow?: boolean }
     >;
+    // No message names the model until the first turn after a start or resume.
+    const inUse = (await this.applied())?.model ?? this.lastModel;
+    this.lastModel = inUse;
     const resolved = (m: (typeof models)[number]) => m.resolvedModel ?? m.value;
     // Claude Code lists older models of each series as "overflow", and an
     // alias ("default") next to the model it points at: list each model once,
     // under its last listed name.
     const hidden = models.map((m, i) => !!m.overflow || models.slice(i + 1).some((n) => !n.overflow && resolved(n) === resolved(m)));
-    const runs = (m: (typeof models)[number]) => !!this.lastModel && (m.value === this.lastModel || resolved(m) === this.lastModel);
+    const runs = (m: (typeof models)[number]) => !!inUse && (m.value === inUse || resolved(m) === inUse);
     const currentAt = [models.findIndex((m, i) => !hidden[i] && runs(m)), models.findIndex(runs)].find((i) => i >= 0) ?? -1;
     return models.map((m, i) => ({
       id: m.value,
@@ -461,17 +464,20 @@ export class ClaudeSession extends AgentSession {
   }
 
   async currentEffort(): Promise<EffortLevel | null> {
-    // The CLI reports what the next turn runs at; not in the SDK's types yet.
-    const q = this.q as unknown as { getSettings?: () => Promise<{ applied?: { effort?: string | null } }> };
-    if (typeof q.getSettings === "function") {
-      try {
-        const effort = (await q.getSettings()).applied?.effort;
-        if (effort !== undefined) return effort;
-      } catch (err) {
-        logger.debug("getSettings failed", { err: (err as Error).message });
-      }
+    const effort = (await this.applied())?.effort;
+    return effort !== undefined ? effort : this.effort ?? null;
+  }
+
+  /** What the CLI says the next turn runs at; not in the SDK's types yet. */
+  private async applied(): Promise<{ model?: string; effort?: string | null } | undefined> {
+    const q = this.q as unknown as { getSettings?: () => Promise<{ applied?: { model?: string; effort?: string | null } }> };
+    if (typeof q.getSettings !== "function") return undefined;
+    try {
+      return (await q.getSettings()).applied;
+    } catch (err) {
+      logger.debug("getSettings failed", { err: (err as Error).message });
+      return undefined;
     }
-    return this.effort ?? null;
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
