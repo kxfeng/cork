@@ -24,6 +24,13 @@ export const AGENTS: Record<AgentKind, { name: string; bin: string }> = {
 };
 
 /**
+ * Thrown by AgentBackend.start when the conversation to resume is held by
+ * another program (for Codex: another app-server, such as Codex Desktop's).
+ * The conversation is intact; starting a new one would only lose it.
+ */
+export class ConversationInUseError extends Error {}
+
+/**
  * How much the agent may do without asking, as one of that agent's own modes
  * (AgentBackend.permissionModes): cork has no names of its own for them, and
  * one agent's mode means nothing to another.

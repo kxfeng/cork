@@ -13,6 +13,7 @@ import { PendingRequests, summarizeInput } from "./pending.js";
 import { RpcConnection, SocketRpc, StdioRpc } from "./rpc.js";
 import {
   AgentSession,
+  ConversationInUseError,
   type AgentBackend,
   type AgentCapabilities,
   type AgentRequest,
@@ -28,6 +29,10 @@ import {
 } from "./types.js";
 
 const logger = getLogger("agent-codex");
+
+/** A thread one app-server holds a writer lock on cannot be resumed by another. */
+const isInUse = (err: Error) => err.message.includes("already has an active writer");
+const IN_USE_MESSAGE = "this session may be occupied by another Codex app.";
 
 export interface CodexBackendConfig {
   /** The CLI, or how to find it when first needed (a lookup that may throw). */
@@ -166,7 +171,8 @@ export class CodexBackend implements AgentBackend {
       if (this.stopped) return;
       this.connection()
         .then(async () => {
-          for (const s of this.sessions.values()) await s.reattach().catch((e) => s.fail(String(e)));
+          for (const s of this.sessions.values())
+            await s.reattach().catch((e: Error) => s.fail(isInUse(e) ? `Failed to start Codex: ${IN_USE_MESSAGE}` : String(e)));
         })
         .catch(() => this.lost(rpc, "reconnect failed"));
     }, delay).unref?.();
@@ -200,7 +206,9 @@ export class CodexBackend implements AgentBackend {
       ...(opts.instructions ? { developerInstructions: opts.instructions } : {}),
     };
     const res = (opts.resume
-      ? await rpc.request("thread/resume", { threadId: opts.resume, ...common })
+      ? await rpc.request("thread/resume", { threadId: opts.resume, ...common }).catch((err: Error) => {
+          throw isInUse(err) ? new ConversationInUseError(IN_USE_MESSAGE) : err;
+        })
       : await rpc.request("thread/start", common)) as {
       thread: { id: string; path?: string | null };
       model?: string;

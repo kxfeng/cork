@@ -15,6 +15,7 @@ vi.hoisted(() => {
 import fs from "node:fs";
 import { fakeManager, settle } from "./helpers/fake-agent.js";
 import { loadSession, saveSession, type SessionMeta } from "../src/session/store.js";
+import { ConversationInUseError } from "../src/agent/types.js";
 
 function meta(over: Partial<SessionMeta> = {}): SessionMeta {
   return {
@@ -124,6 +125,25 @@ describe("starting an agent", () => {
     // The record follows the new conversation.
     expect(loadSession("k")?.sessionId).toBe(fresh.newId);
     expect(errors).toEqual(["The previous conversation could not be resumed — continuing in a new one."]);
+  });
+
+  it("keeps the conversation, and does not start, when another app holds it", async () => {
+    const { mgr, backend, errors } = manager();
+    backend.failNext = new ConversationInUseError("open in another app");
+    saveSession("k", meta());
+    mgr.startSessionByKey("k");
+    await settle();
+
+    expect(backend.starts).toHaveLength(1);
+    expect(mgr.agentOf("k")).toBeUndefined();
+    expect(loadSession("k")?.sessionId).toBe("old-session-id");
+    expect(errors).toEqual(["Failed to start Claude: open in another app"]);
+
+    // The next try resumes the same conversation.
+    mgr.startSessionByKey("k");
+    await settle();
+    expect(backend.starts[1]).toMatchObject({ resume: "old-session-id" });
+    expect(mgr.agentOf("k")).toBeDefined();
   });
 
   it("falls back without a notice for a local session", async () => {

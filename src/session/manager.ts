@@ -45,6 +45,7 @@ import {
   type ConversationInfo,
   type AgentRequest,
   type AgentSession,
+  ConversationInUseError,
   type ModelInfo,
   type PermissionMode,
   type PermissionModeInfo,
@@ -2208,6 +2209,8 @@ export class SessionManager extends EventEmitter {
       agent = await backend.start(this.startOptions(key, meta, resume, kind));
     } catch (err) {
       if (!resume) throw err;
+      // Held elsewhere, not lost: keep it, and let the next message try again.
+      if (err instanceof ConversationInUseError) throw err;
       // The conversation could not be picked up: carry on in a new one.
       logger.warn("resume failed — starting a new conversation", { key, err: (err as Error).message });
       if (!isLocal(meta)) this.emit("error", key, "The previous conversation could not be resumed — continuing in a new one.");
