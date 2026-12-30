@@ -30,7 +30,7 @@ async function running() {
   const agent = backend.sessionFor(key) as FakeSession;
   agent.models = MODELS;
   agent.model = "opus-5";
-  return { mgr, key, agent };
+  return { mgr, key, agent, backend };
 }
 
 afterEach(() => {
@@ -126,6 +126,19 @@ describe("listing the models a session can reach", () => {
     await mgr.switchModel(key, "opus-5");
     const after = await mgr.listModels(key);
     expect(after.ok && after.models.map((m) => m.id)).toEqual(MODELS.map((m) => m.id));
+  });
+
+  it("reports the running agent's own context window, else the record's", async () => {
+    const { mgr, key, agent, backend } = await running();
+    vi.spyOn(backend, "conversationInfo").mockResolvedValue({ usage: { model: "m", contextTokens: 10, contextWindow: 1_000_000 } });
+    const meta = mgr.getSessionByKey(key)!.meta;
+    agent.window = 922_000;
+    expect((await mgr.conversationInfo(key, meta)).usage).toMatchObject({ contextTokens: 10, contextWindow: 922_000 });
+    agent.window = null;
+    expect((await mgr.conversationInfo(key, meta)).usage?.contextWindow).toBe(1_000_000);
+    mgr.stopSessionByKey(key);
+    agent.window = 922_000;
+    expect((await mgr.conversationInfo(key, meta)).usage?.contextWindow).toBe(1_000_000);
   });
 
   it("shows the newest of each series, plus the one in use", async () => {

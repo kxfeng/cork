@@ -203,6 +203,8 @@ export abstract class AgentSession extends EventEmitter<AgentSessionEvents> {
   abstract pending(): AgentRequest[];
   /** The model in use, once the agent has said. */
   abstract currentModel(): string | null;
+  /** The context window the agent works with, or null when it does not say. */
+  abstract contextWindow(): Promise<number | null>;
   /** The effort the next turn runs at, or null when not known. */
   abstract currentEffort(): Promise<EffortLevel | null>;
   /** Make the session visible in the vendor's remote apps; the URL, or null. */

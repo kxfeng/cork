@@ -56,6 +56,20 @@ describe("Claude's model list", () => {
   });
 });
 
+describe("the context window", () => {
+  const withUsage = async (getContextUsage: unknown) => {
+    const q = { async *[Symbol.asyncIterator]() { await new Promise(() => {}); }, getContextUsage };
+    const backend = new ClaudeBackend({ claudeBin: "claude", remoteControl: false }, (() => q) as never);
+    return backend.start({ key: "k", newId: "id", workspace: "/tmp", permissionMode: "default" } as never);
+  };
+
+  it("is what the CLI says, or unknown when it cannot", async () => {
+    expect(await (await withUsage(async () => ({ maxTokens: 922_000 }))).contextWindow()).toBe(922_000);
+    expect(await (await withUsage(async () => { throw new Error("no"); })).contextWindow()).toBeNull();
+    expect(await (await withUsage(undefined)).contextWindow()).toBeNull();
+  });
+});
+
 describe("a message taken in", () => {
   it("is announced when the CLI echoes it (--replay-user-messages), and only then", async () => {
     const { ClaudeBackend } = await import("../src/agent/claude.js");

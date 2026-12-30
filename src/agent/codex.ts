@@ -343,7 +343,7 @@ export class CodexSession extends AgentSession {
   private effort: EffortLevel | undefined;
   private policy: ReturnType<typeof codexPolicy>;
   private lastContext: number | undefined;
-  private contextWindow: number | undefined;
+  private window: number | undefined;
   /** This Codex reports compactions as items, not thread/compacted. */
   private compactionItems = false;
   /** File changes per item, for describing a fileChange approval. */
@@ -376,7 +376,7 @@ export class CodexSession extends AgentSession {
         const info = errorKind(turn.error?.codexErrorInfo);
         this.emit("turnCompleted", {
           contextTokens: this.lastContext,
-          ...(this.contextWindow ? { contextWindow: this.contextWindow } : {}),
+          ...(this.window ? { contextWindow: this.window } : {}),
           model: this.model,
           outcome: turn.status === "interrupted" ? "interrupted" : failed ? "failed" : "done",
           ...(failed ? { error: turn.error?.message ?? "Codex reported an error" } : {}),
@@ -410,7 +410,7 @@ export class CodexSession extends AgentSession {
       case "thread/tokenUsage/updated": {
         const usage = p.tokenUsage as { last?: { inputTokens?: number }; modelContextWindow?: number | null };
         if (usage.last?.inputTokens) this.lastContext = usage.last.inputTokens;
-        if (usage.modelContextWindow) this.contextWindow = usage.modelContextWindow;
+        if (usage.modelContextWindow) this.window = usage.modelContextWindow;
         break;
       }
       case "thread/compacted":
@@ -666,6 +666,10 @@ export class CodexSession extends AgentSession {
 
   currentModel(): string | null {
     return this.model ?? null;
+  }
+
+  async contextWindow(): Promise<number | null> {
+    return this.window ?? null;
   }
 
   /** One not yet sent, else what the app-server says the thread runs at. */

@@ -35,6 +35,9 @@ import {
 
 const logger = getLogger("agent-claude");
 
+/** How long a status waits for the CLI to say its context window. */
+const CONTEXT_WINDOW_WAIT_MS = 3_000;
+
 /** The MCP server name: tools read as `mcp__cork-channel__reply`, as they always have. */
 export const CORK_MCP_NAME = "cork-channel";
 
@@ -525,6 +528,25 @@ export class ClaudeSession extends AgentSession {
 
   currentModel(): string | null {
     return this.lastModel ?? null;
+  }
+
+  async contextWindow(): Promise<number | null> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      // "summary" answers locally, without the token-counting API.
+      const usage = await Promise.race([
+        this.q.getContextUsage({ detail: "summary" }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("timed out")), CONTEXT_WINDOW_WAIT_MS);
+        }),
+      ]);
+      return usage.maxTokens > 0 ? usage.maxTokens : null;
+    } catch (err) {
+      logger.debug("getContextUsage failed", { err: (err as Error).message });
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   alive(): boolean {

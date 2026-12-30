@@ -1500,10 +1500,19 @@ export class SessionManager extends EventEmitter {
 
   /**
    * What the session's agent says about its conversation: its log, when it
-   * last moved, the context usage. The running agent's model wins over the
-   * record's, which is from the last request.
+   * last moved, the context usage. The running agent's model and context
+   * window win over the record's, which are from the last request.
    */
   async conversationInfo(key: string, meta: SessionMeta): Promise<ConversationInfo> {
+    const [info, window] = await Promise.all([
+      this.recordedConversation(key, meta),
+      this.sessions.get(key)?.agent?.contextWindow(),
+    ]);
+    return window ? { ...info, usage: { ...info.usage, contextWindow: window } } : info;
+  }
+
+  /** conversationInfo without asking the running agent, for frequent reads. */
+  private async recordedConversation(key: string, meta: SessionMeta): Promise<ConversationInfo> {
     const info = await this.backends
       .get(sessionAgent(meta))
       .conversationInfo(meta.sessionId, meta.workspace)
@@ -1525,7 +1534,7 @@ export class SessionManager extends EventEmitter {
 
   /** The agent's own log of this session's conversation; "" when not known. */
   async transcriptOf(key: string, meta: SessionMeta): Promise<string> {
-    return (await this.conversationInfo(key, meta)).transcript ?? "";
+    return (await this.recordedConversation(key, meta)).transcript ?? "";
   }
 
   resumeAutopilots(): string[] {

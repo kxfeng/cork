@@ -66,11 +66,12 @@ describe("contextWindowFor", () => {
     expect(contextWindowFor("claude-haiku-4-5-20251001")).toBe(200_000);
   });
 
-  it("treats pre-4 ids and unknowns as 200K", () => {
+  it("treats pre-4 ids as 200K and unknowns as 1M", () => {
     // `claude-3-5-sonnet-…` puts the version where the family goes, so it is
     // deliberately unparsed rather than read as family "3".
     expect(contextWindowFor("claude-3-5-sonnet-20241022")).toBe(200_000);
-    expect(contextWindowFor(null)).toBe(200_000);
+    expect(contextWindowFor("gpt-6.3-astra")).toBe(1_000_000);
+    expect(contextWindowFor(null)).toBe(1_000_000);
   });
 });
 

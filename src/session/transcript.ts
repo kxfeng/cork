@@ -296,14 +296,13 @@ export function formatModelName(modelId: string | null): string {
  * This is a guess, and knowingly so. Claude Code runs a model in either a base
  * or a `[1m]` variant, but strips that suffix before writing `message.model`
  * to the transcript — the two are indistinguishable by the time we read them.
- * The authoritative number is `context_window.context_window_size` in the
- * statusLine hook payload, which cork does not subscribe to. Being off on a
- * percentage in a status line is not worth that plumbing.
+ * A running agent says its own window (AgentSession.contextWindow); this is for
+ * one that is not running.
  */
 export function contextWindowFor(modelId: string | null): number {
-  if (!modelId) return 200_000;
-  const parsed = parseModelId(modelId);
-  if (!parsed) return 200_000; // pre-4 ids: `claude-3-5-sonnet-…`
+  if (/^claude-3/i.test(modelId ?? "")) return 200_000;
+  const parsed = modelId ? parseModelId(modelId) : null;
+  if (!parsed) return 1_000_000; // not a Claude model, as Claude Code itself assumes
   const { family, major } = parsed;
   if (major >= 5) return 1_000_000;
   // Within the 4 series only opus is 1M — sonnet tops out at 4.6, which is not,

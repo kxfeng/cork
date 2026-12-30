@@ -117,6 +117,10 @@ export class FakeSession extends AgentSession {
   currentModel(): string | null {
     return this.model;
   }
+  window: number | null = null;
+  async contextWindow(): Promise<number | null> {
+    return this.window;
+  }
   async enableRemote(): Promise<string | null> {
     return null;
   }
