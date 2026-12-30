@@ -2267,7 +2267,8 @@ export class SessionManager extends EventEmitter {
     session.startingTimer = undefined;
     session.generation++;
     this.emit("activity", session.key, "state");
-    this.emit("error", session.key, queued ? `${why} (${queued} message(s) dropped)` : why);
+    if (queued) logger.warn("dropped messages queued for a failed start", { key: session.key, queued });
+    this.emit("error", session.key, why);
   }
 
   /** Route an agent's events to the watcher and to cork's own listeners. */
