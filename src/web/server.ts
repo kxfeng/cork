@@ -352,8 +352,17 @@ export class WebServer {
       });
       const send = (ev: Record<string, unknown>) => res.write(`data: ${JSON.stringify(ev)}\n\n`);
       send({ type: "state", ...sessions.liveActivity(key) });
-      const onActivity = (k: string, kind: "state" | "output") => {
+      const sendTasks = () => send({ type: "tasks", ...sessions.backgroundTasks(key), now: Date.now() });
+      sendTasks();
+      // Claude tells a command's output only when asked: ask while someone looks.
+      const refresh = () => void sessions.refreshTasks(key).catch(() => {});
+      refresh();
+      const refreshing = setInterval(refresh, TASK_REFRESH_MS);
+      const onActivity = (k: string, kind: "state" | "output" | "tasks") => {
         if (k !== key) return;
+        if (kind === "tasks") return sendTasks();
+        // An agent that went away takes its tasks along.
+        if (kind === "state") sendTasks();
         send(kind === "output" ? { type: "output" } : { type: "state", ...sessions.liveActivity(key) });
       };
       sessions.on("activity", onActivity);
@@ -398,9 +407,21 @@ export class WebServer {
         sessions.off("activity", onActivity);
         sessions.off("activity", onState);
         clearInterval(ping);
+        clearInterval(refreshing);
         clearTimeout(debounce);
         watcher?.close();
       });
+      return;
+    }
+
+    // The end of one background task's output, for its opened row.
+    if (url.pathname === "/api/session/task") {
+      (this.sessions?.taskOutput(url.searchParams.get("session") || "", url.searchParams.get("id") || "") ?? Promise.resolve(null))
+        .then((output) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(output));
+        })
+        .catch(() => res.writeHead(500).end("failed to read the task's output"));
       return;
     }
 
@@ -702,6 +723,9 @@ export class WebServer {
 }
 
 const MEDIA_DIR = path.join(os.tmpdir(), "cork-media");
+/** How often a watched session is asked what its running commands have written. */
+const TASK_REFRESH_MS = 3_000;
+
 const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
 const IMAGE_TYPES: Record<string, string> = {
   "image/png": ".png",

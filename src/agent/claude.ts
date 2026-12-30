@@ -16,6 +16,7 @@ import fs from "node:fs";
 import { getLogger } from "../logger.js";
 import { contextWindowFor, lastConversationAt, readLatestUsage, transcriptPath } from "../session/transcript.js";
 import { InputQueue, PendingRequests, summarizeInput } from "./pending.js";
+import { lastLine, TaskList, type BackgroundTasks, type TaskKind, type TaskOutput } from "./tasks.js";
 import {
   AgentSession,
   type AgentBackend,
@@ -34,6 +35,23 @@ import {
 } from "./types.js";
 
 const logger = getLogger("agent-claude");
+
+/** Claude Code's task types, as told in its task events. */
+const TASK_KINDS: Record<string, TaskKind> = {
+  local_bash: "command",
+  local_agent: "agent",
+  remote_agent: "agent",
+  local_workflow: "workflow",
+};
+
+interface TaskEvent {
+  subtype: string;
+  tasks?: Array<{ task_id: string; task_type: string; description: string; ambient?: boolean; start_time?: number }>;
+  task_id?: string;
+  tool_use_id?: string;
+  description?: string;
+  summary?: string;
+}
 
 /** How long a status waits for the CLI to say its context window. */
 const CONTEXT_WINDOW_WAIT_MS = 3_000;
@@ -211,6 +229,11 @@ export class ClaudeSession extends AgentSession {
   private lastContext: number | undefined;
   private lastModel: string | undefined;
   private effort: EffortLevel | undefined;
+  private tasks = new TaskList(() => this.emit("tasksChanged"));
+  /** Bytes a shell task had written when last asked. */
+  private taskBytes = new Map<string, number>();
+  /** Monitor calls: their tasks are otherwise told as plain shell commands. */
+  private monitorCalls = new Set<string>();
   /** An API error the CLI reported in the current turn. */
   private turnError: { text: string; code?: string } | undefined;
 
@@ -242,6 +265,7 @@ export class ClaudeSession extends AgentSession {
         this.inTurn = false;
         this.announced = false;
         this.pendingReq.cancelAll();
+        this.tasks.clear();
         this.emit("exited");
       }
     })();
@@ -266,6 +290,10 @@ export class ClaudeSession extends AgentSession {
       }
       return;
     }
+    if (msg.type === "system" && /^(task_|background_tasks_)/.test(msg.subtype ?? "")) {
+      this.taskEvent(msg as unknown as TaskEvent);
+      return;
+    }
     if (msg.type === "system" && msg.subtype === "compact_boundary") {
       const meta = msg.compact_metadata as { pre_tokens?: number; post_tokens?: number } | undefined;
       this.emit("compacted", { preTokens: meta?.pre_tokens, postTokens: meta?.post_tokens });
@@ -276,7 +304,7 @@ export class ClaudeSession extends AgentSession {
       const message = msg.message as {
         model?: string;
         usage?: Record<string, number>;
-        content?: Array<{ type: string; text?: string; name?: string; input?: Record<string, unknown> }>;
+        content?: Array<{ type: string; id?: string; text?: string; name?: string; input?: Record<string, unknown> }>;
       };
       const apiError = (msg as { error?: string }).error;
       if (apiError || message.model === "<synthetic>") {
@@ -292,7 +320,10 @@ export class ClaudeSession extends AgentSession {
       if (ctx) this.lastContext = ctx;
       for (const block of message.content ?? []) {
         if (block.type === "text" && block.text?.trim()) this.emit("text", block.text);
-        else if (block.type === "tool_use" && block.name) this.emit("toolUse", block.name, block.input ?? {});
+        else if (block.type === "tool_use" && block.name) {
+          if (block.name === "Monitor" && block.id) this.monitorCalls.add(block.id);
+          this.emit("toolUse", block.name, block.input ?? {});
+        }
       }
       return;
     }
@@ -324,6 +355,78 @@ export class ClaudeSession extends AgentSession {
         ...(failed && err?.text.includes("mid-response") ? { cutOff: true } : {}),
         ...(failed && err?.code && NEEDS_USER.has(err.code) ? { needsUser: true } : {}),
       });
+    }
+  }
+
+  private taskEvent(m: TaskEvent): void {
+    switch (m.subtype) {
+      case "background_tasks_changed": {
+        const live = new Set<string>();
+        for (const t of m.tasks ?? []) {
+          if (t.ambient) continue;
+          live.add(t.task_id);
+          if (this.tasks.get(t.task_id)) continue;
+          this.tasks.start({
+            id: t.task_id,
+            kind: TASK_KINDS[t.task_type] ?? "other",
+            name: t.description,
+            startedAt: t.start_time ?? Date.now(),
+          });
+        }
+        for (const { id } of this.tasks.list()) {
+          if (live.has(id)) continue;
+          this.tasks.end(id);
+          this.taskBytes.delete(id);
+        }
+        break;
+      }
+      case "task_started":
+        if (m.tool_use_id && this.monitorCalls.delete(m.tool_use_id)) this.tasks.update(m.task_id!, { kind: "monitor" });
+        break;
+      case "task_progress":
+        this.tasks.update(m.task_id!, { note: m.summary || m.description, lastOutputAt: Date.now() });
+        break;
+    }
+  }
+
+  backgroundTasks(): BackgroundTasks {
+    return this.tasks.snapshot();
+  }
+
+  async taskOutput(id: string): Promise<TaskOutput | null> {
+    const r = await this.readTask(id);
+    return r ? { output: r.output, truncated: r.truncated } : null;
+  }
+
+  /** Shell output is only told when asked for: a size that grew is new output. */
+  async refreshTasks(): Promise<void> {
+    await Promise.all(
+      this.tasks.list().map(async ({ id, kind }) => {
+        if (kind !== "command" && kind !== "monitor") return;
+        const r = await this.readTask(id);
+        if (!r) return;
+        const before = this.taskBytes.get(id);
+        if (before === r.total_bytes) return;
+        this.taskBytes.set(id, r.total_bytes);
+        const note = lastLine(r.output);
+        // On the first look the output may be old: its time is not known.
+        this.tasks.update(id, { ...(note ? { note } : {}), ...(before !== undefined ? { lastOutputAt: Date.now() } : {}) });
+      })
+    );
+  }
+
+  private async readTask(id: string): Promise<{ output: string; total_bytes: number; truncated: boolean } | null> {
+    // Not among the SDK's own methods yet.
+    const q = this.q as unknown as { request?: (r: unknown) => Promise<{ response?: unknown }> };
+    if (typeof q.request !== "function") return null;
+    try {
+      const r = (await q.request({ subtype: "get_task_output", task_id: id })).response as
+        | { output: string; total_bytes: number; truncated: boolean }
+        | undefined;
+      return typeof r?.output === "string" ? r : null;
+    } catch {
+      // A sub-agent or a workflow: it has no output of its own to read.
+      return null;
     }
   }
 

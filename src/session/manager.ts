@@ -1,4 +1,5 @@
 import type { HistoryItem } from "../agent/history.js";
+import type { BackgroundTasks, TaskOutput } from "../agent/tasks.js";
 import { v4 as uuidv4 } from "uuid";
 import fs from "node:fs";
 import path from "node:path";
@@ -1270,6 +1271,20 @@ export class SessionManager extends EventEmitter {
     return { state: a, ...(a === "busy" && s.doing ? { doing: s.doing } : {}) };
   }
 
+  /** The work running beside the session's turn; empty when its agent is not up. */
+  backgroundTasks(key: string): BackgroundTasks {
+    return this.agentOf(key)?.backgroundTasks() ?? { tasks: [] };
+  }
+
+  /** Have the agent bring them up to date; a change comes as an "activity" event. */
+  async refreshTasks(key: string): Promise<void> {
+    await this.agentOf(key)?.refreshTasks();
+  }
+
+  async taskOutput(key: string, id: string): Promise<TaskOutput | null> {
+    return (await this.agentOf(key)?.taskOutput(id)) ?? null;
+  }
+
   sessionActivity(key: string): "free" | "busy" | "waiting" {
     const agent = this.agentOf(key);
     if (!agent) return "free";
@@ -2287,11 +2302,12 @@ export class SessionManager extends EventEmitter {
     const w = () => (mine() ? session.watcher : undefined);
     // For live views (the web page): "state" when what the agent is doing
     // changed, "output" when its log grew.
-    const live = (kind: "state" | "output") => {
+    const live = (kind: "state" | "output" | "tasks") => {
       if (mine()) this.emit("activity", key, kind);
     };
     agent.on("turnStarted", () => live("state"));
     agent.on("inputTaken", () => live("output"));
+    agent.on("tasksChanged", () => live("tasks"));
     const doing = (what: string | undefined) => {
       if (!mine() || session.doing === what) return;
       session.doing = what;

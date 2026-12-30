@@ -11,6 +11,7 @@ import path from "node:path";
 import { getLogger } from "../logger.js";
 import { PendingRequests, summarizeInput } from "./pending.js";
 import { RpcConnection, SocketRpc, StdioRpc } from "./rpc.js";
+import { lastLine, TaskList, type BackgroundTasks, type TaskOutput } from "./tasks.js";
 import {
   AgentSession,
   ConversationInUseError,
@@ -29,6 +30,15 @@ import {
 } from "./types.js";
 
 const logger = getLogger("agent-codex");
+
+/** How much of a command's output is kept to show, from its end. */
+const TASK_OUTPUT_KEEP = 8_192;
+
+/** A command without the shell Codex runs it in: `/bin/bash -lc 'make'` → `make`. */
+function plainCommand(command: string): string {
+  const m = /^\S*\/?(?:ba|z|da)?sh -l?c (['"]?)([\s\S]*)\1$/.exec(command.trim());
+  return m ? m[2] : command;
+}
 
 /** A thread one app-server holds a writer lock on cannot be resumed by another. */
 const isInUse = (err: Error) => err.message.includes("already has an active writer");
@@ -180,7 +190,43 @@ export class CodexBackend implements AgentBackend {
 
   private route(method: string, params: Record<string, unknown>): void {
     const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
-    if (threadId) this.sessions.get(threadId)?.notification(method, params);
+    if (!threadId) return;
+    const own = this.sessions.get(threadId);
+    if (own) own.notification(method, params);
+    // A sub-agent's thread belongs to the session that spawned it.
+    else for (const s of this.sessions.values()) if (s.subAgentNotification(threadId, method, params)) break;
+  }
+
+  /**
+   * What was already running in a thread cork just joined: the daemon keeps a
+   * thread's commands and sub-agents going while cork is away, and tells only
+   * what happens from here on. Asked over a connection of its own, because the
+   * call needs Codex's experimental API, which changes what a connection is sent.
+   */
+  async runningIn(threadId: string): Promise<{ commands: Array<{ id: string; command: string }>; agents: Array<{ threadId: string; path: string }> }> {
+    if (this.cfg.useDaemon === false) return { commands: [], agents: [] };
+    const rpc = await SocketRpc.connect(fs.realpathSync(this.socketPath()));
+    try {
+      await rpc.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } });
+      rpc.notify("initialized");
+      const terminals = (await rpc.request("thread/backgroundTerminals/list", { threadId })) as {
+        data: Array<{ itemId: string; command: string }>;
+      };
+      const loaded = (await rpc.request("thread/loaded/list", {})) as { data: string[] };
+      const agents: Array<{ threadId: string; path: string }> = [];
+      for (const id of loaded.data) {
+        if (id === threadId) continue;
+        const { thread } = (await rpc.request("thread/read", { threadId: id })) as {
+          thread: { status?: { type?: string }; source?: unknown };
+        };
+        const spawn = (thread.source as { subAgent?: { thread_spawn?: { parent_thread_id?: string; agent_path?: string | null } } } | undefined)
+          ?.subAgent?.thread_spawn;
+        if (spawn?.parent_thread_id === threadId && thread.status?.type === "active") agents.push({ threadId: id, path: spawn.agent_path ?? "" });
+      }
+      return { commands: terminals.data.map((t) => ({ id: t.itemId, command: t.command })), agents };
+    } finally {
+      rpc.close();
+    }
   }
 
   private routeRequest(id: number | string, method: string, params: Record<string, unknown>): void {
@@ -216,6 +262,7 @@ export class CodexBackend implements AgentBackend {
     const session = new CodexSession(this, { ...opts, model: opts.model ?? res.model }, res.thread.id, res.thread.path ?? null);
     this.sessions.set(session.id, session);
     session.once("exited", () => this.sessions.delete(session.id));
+    if (opts.resume) void session.findRunning();
     if (!opts.resume && opts.name) {
       rpc.request("thread/name/set", { threadId: session.id, name: opts.name }).catch(() => {});
     }
@@ -318,6 +365,10 @@ interface CodexItem {
   tool?: string;
   arguments?: Record<string, unknown>;
   changes?: Array<{ path?: string }>;
+  startedAtMs?: number | null;
+  kind?: string;
+  agentThreadId?: string;
+  agentPath?: string;
 }
 
 export class CodexSession extends AgentSession {
@@ -346,6 +397,11 @@ export class CodexSession extends AgentSession {
   private window: number | undefined;
   /** This Codex reports compactions as items, not thread/compacted. */
   private compactionItems = false;
+  private tasks = new TaskList(() => this.emit("tasksChanged"));
+  /** Commands not finished yet, background or not, with the end of their output. */
+  private commands = new Map<string, { command: string; startedAt?: number; output: string; truncated: boolean; lastOutputAt?: number }>();
+  /** Sub-agents' threads, with what they are called. */
+  private subAgents = new Map<string, string>();
   /** File changes per item, for describing a fileChange approval. */
   private changes = new Map<string, string[]>();
 
@@ -372,6 +428,7 @@ export class CodexSession extends AgentSession {
       case "turn/completed": {
         const turn = p.turn as { id: string; status: string; error?: { message?: string; codexErrorInfo?: unknown } | null };
         if (this.activeTurn === turn.id) this.activeTurn = null;
+        this.commandsOutlived();
         const failed = turn.status === "failed";
         const info = errorKind(turn.error?.codexErrorInfo);
         this.emit("turnCompleted", {
@@ -387,6 +444,7 @@ export class CodexSession extends AgentSession {
       }
       case "item/started": {
         const item = p.item as CodexItem;
+        this.taskItem(item, false);
         if (item.type === "userMessage") this.emit("inputTaken");
         else if (item.type === "commandExecution") this.emit("toolUse", "Bash", { command: item.command });
         else if (item.type === "mcpToolCall") this.emit("toolUse", `mcp__${item.server}__${item.tool}`, item.arguments ?? {});
@@ -399,6 +457,7 @@ export class CodexSession extends AgentSession {
       }
       case "item/completed": {
         const item = p.item as CodexItem;
+        this.taskItem(item, true);
         if (item.type === "agentMessage" && item.text?.trim()) this.emit("text", item.text);
         if (item.type === "contextCompaction") {
           this.compactionItems = true;
@@ -407,6 +466,9 @@ export class CodexSession extends AgentSession {
         if (item.id) this.changes.delete(item.id);
         break;
       }
+      case "item/commandExecution/outputDelta":
+        this.commandOutput(String(p.itemId), String(p.delta ?? ""));
+        break;
       case "thread/tokenUsage/updated": {
         const usage = p.tokenUsage as { last?: { inputTokens?: number }; modelContextWindow?: number | null };
         if (usage.last?.inputTokens) this.lastContext = usage.last.inputTokens;
@@ -437,6 +499,109 @@ export class CodexSession extends AgentSession {
         this.end();
         break;
     }
+  }
+
+  // ---- Work beside the turn: commands left running, and sub-agents ----
+
+  private taskItem(item: CodexItem, done: boolean): void {
+    if (item.type === "commandExecution" && item.id) {
+      if (!done) {
+        this.commands.set(item.id, { command: plainCommand(item.command ?? ""), startedAt: item.startedAtMs ?? Date.now(), output: "", truncated: false });
+      } else {
+        this.commands.delete(item.id);
+        this.tasks.end(item.id);
+      }
+    } else if (item.type === "subAgentActivity" && item.agentThreadId) {
+      const id = item.agentThreadId;
+      if (!this.subAgents.has(id)) this.subAgents.set(id, item.agentPath?.split("/").pop() || "sub-agent");
+      if (item.kind === "started") this.agentRunning(id, item.startedAtMs ?? undefined);
+      else if (item.kind === "completed" || item.kind === "interrupted") this.tasks.end(id);
+    } else if (item.type === "agentMessage" || item.type === "reasoning") {
+      // The model speaking again has its tool calls back: what still runs is background.
+      this.commandsOutlived();
+    }
+  }
+
+  private agentRunning(threadId: string, startedAt?: number): void {
+    if (this.tasks.get(threadId)) return;
+    this.tasks.start({ id: threadId, kind: "agent", name: this.subAgents.get(threadId) ?? "sub-agent", startedAt: startedAt ?? Date.now() });
+  }
+
+  private commandsOutlived(): void {
+    for (const [id, c] of this.commands) {
+      if (this.tasks.get(id)) continue;
+      const note = lastLine(c.output);
+      this.tasks.start({
+        id,
+        kind: "command",
+        name: c.command,
+        ...(c.startedAt ? { startedAt: c.startedAt } : {}),
+        ...(note ? { note } : {}),
+        ...(c.lastOutputAt ? { lastOutputAt: c.lastOutputAt } : {}),
+      });
+    }
+  }
+
+  private commandOutput(id: string, delta: string): void {
+    const c = this.commands.get(id);
+    if (!c) return;
+    c.output += delta;
+    if (c.output.length > TASK_OUTPUT_KEEP) {
+      c.output = c.output.slice(-TASK_OUTPUT_KEEP);
+      c.truncated = true;
+    }
+    c.lastOutputAt = Date.now();
+    const note = lastLine(c.output);
+    this.tasks.update(id, { ...(note ? { note } : {}), lastOutputAt: c.lastOutputAt });
+  }
+
+  /** An event of a thread cork has no session for; true when it is one of this session's sub-agents. */
+  subAgentNotification(threadId: string, method: string, p: Record<string, unknown>): boolean {
+    if (!this.subAgents.has(threadId)) return false;
+    if (method === "turn/started") this.agentRunning(threadId);
+    else if (method === "turn/completed") this.tasks.end(threadId);
+    else if (method === "item/started" || method === "item/completed") {
+      const item = p.item as CodexItem;
+      // A sub-agent of a sub-agent shows here too.
+      if (item.type === "subAgentActivity") this.taskItem(item, method === "item/completed");
+      const note =
+        method === "item/started" && item.type === "commandExecution"
+          ? plainCommand(item.command ?? "")
+          : method === "item/completed" && item.type === "agentMessage"
+            ? item.text
+            : undefined;
+      if (note?.trim()) this.tasks.update(threadId, { note: note.trim().split("\n")[0].slice(0, 200), lastOutputAt: Date.now() });
+    }
+    return true;
+  }
+
+  /** Pick up what was running before cork joined; when Codex cannot say, the list says it may miss some. */
+  async findRunning(): Promise<void> {
+    try {
+      const { commands, agents } = await this.backend.runningIn(this.id);
+      if (!this.open) return;
+      for (const { id, command } of commands) {
+        if (!this.commands.has(id)) this.commands.set(id, { command: plainCommand(command), output: "", truncated: false });
+      }
+      if (!this.activeTurn) this.commandsOutlived();
+      for (const { threadId, path } of agents) {
+        this.subAgents.set(threadId, path.split("/").pop() || "sub-agent");
+        if (!this.tasks.get(threadId)) this.tasks.start({ id: threadId, kind: "agent", name: this.subAgents.get(threadId)! });
+      }
+      this.tasks.setPartial(false);
+    } catch (err) {
+      logger.debug("could not list what runs in the thread", { threadId: this.id, err: (err as Error).message });
+      this.tasks.setPartial(true);
+    }
+  }
+
+  backgroundTasks(): BackgroundTasks {
+    return this.tasks.snapshot();
+  }
+
+  async taskOutput(id: string): Promise<TaskOutput | null> {
+    const c = this.commands.get(id);
+    return c ? { output: c.output, truncated: c.truncated } : null;
   }
 
   serverRequest(id: number | string, method: string, p: Record<string, unknown>): void {
@@ -691,6 +856,11 @@ export class CodexSession extends AgentSession {
   /** The connection dropped: whatever was pending is gone with it. */
   disconnected(): void {
     this.activeTurn = null;
+    // Unknown until the daemon is asked again (findRunning).
+    this.commands.clear();
+    this.subAgents.clear();
+    this.tasks.clear();
+    this.tasks.setPartial(true);
     for (const r of this.pendingReq.list()) {
       this.pendingReq.drop(r.id);
       this.emit("requestResolved", r.id);
@@ -713,6 +883,7 @@ export class CodexSession extends AgentSession {
       excludeTurns: true,
     });
     logger.info("codex thread reattached", { key: this.opts.key, threadId: this.id });
+    void this.findRunning();
   }
 
   fail(message: string): void {
@@ -724,6 +895,9 @@ export class CodexSession extends AgentSession {
     if (!this.open) return;
     this.open = false;
     this.activeTurn = null;
+    this.commands.clear();
+    this.subAgents.clear();
+    this.tasks.clear();
     this.pendingReq.cancelAll();
     this.emit("exited");
   }

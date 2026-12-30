@@ -338,7 +338,7 @@
         padding: 14px 18px 24px;
       }
       #chat[hidden] { display: none; }
-      #chatlog, #live { max-width: 900px; margin: 0 auto; }
+      #chatlog, #outbox, #live { max-width: 900px; margin: 0 auto; }
       /* What the agent is doing now: under the last message while a turn runs. */
       .working { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); margin: 0 0 18px; }
       .working.waiting { color: #f0b35a; }
@@ -384,6 +384,12 @@
         padding: 8px 14px;
         border-radius: 12px;
       }
+      /* Typed here and not in the agent's log yet. */
+      #outbox .cm.user { flex-direction: column; align-items: flex-end; gap: 3px; }
+      #outbox .cm.user .b { opacity: 0.6; }
+      #outbox .st { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dim); }
+      #outbox .st i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+      #outbox .lost .st { color: #ff9090; }
       /* Pushed in by a channel server: on the right like what was typed here, as a card naming the source. */
       .cm.channel {
         width: fit-content;
@@ -470,6 +476,41 @@
       }
       #cerr[hidden] { display: none; }
 
+      /* Work running beside the turn: pinned over the composer, so it shows
+         wherever the log is scrolled, and says what runs without a click. */
+      #tasks { padding: 6px 18px 2px; }
+      #tasks[hidden] { display: none; }
+      #tasks .tbox { max-width: 900px; margin: 0 auto; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+      #tasks .th {
+        display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 14px; border: 0; background: transparent;
+        color: #a0a0aa; font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+      }
+      #tasks .th:hover { color: var(--fg); }
+      #tasks .th .chev { margin-left: auto; color: var(--dim); }
+      #tasks .tr { border-top: 1px solid var(--line); }
+      #tasks .tr > button {
+        display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 14px; border: 0; background: transparent;
+        color: var(--fg); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+      }
+      #tasks .tr > button:hover, #tasks .more:hover { background: #26262d; }
+      #tasks .mk { flex: none; width: 12px; text-align: center; font-size: 11px; line-height: 1; }
+      #tasks .mk i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--live); animation: pulse 1.2s ease-in-out infinite; }
+      #tasks .mk i.watch { background: transparent; border: 1.5px solid var(--accent); animation: none; }
+      #tasks .kind { flex: none; width: 62px; font-size: 11px; color: var(--dim); }
+      #tasks .txt { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+      #tasks .name, #tasks .note { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      #tasks .name { flex: 0 1 auto; max-width: 60%; }
+      #tasks .note { flex: 1; min-width: 0; color: var(--dim); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+      #tasks .time { flex: none; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+      #tasks .det { padding: 0 14px 10px 36px; font-size: 12px; color: var(--dim); }
+      #tasks .det .full { color: var(--fg); overflow-wrap: anywhere; margin-bottom: 4px; }
+      #tasks .det pre {
+        margin: 6px 0 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #101014; color: var(--fg);
+        max-height: 24vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      #tasks .more, #tasks .unk { display: block; width: 100%; border: 0; border-top: 1px solid var(--line); background: transparent; padding: 6px 14px 6px 36px; color: var(--dim); font: inherit; font-size: 12px; text-align: left; }
+      #tasks .more { cursor: pointer; }
+
       /* What the agent is waiting on a person for: pinned under the log. */
       #requests { max-height: 50vh; overflow-y: auto; }
       #requests:empty { display: none; }
@@ -537,11 +578,13 @@
         <div id="empty">no session selected</div>
         <div id="chat" hidden>
           <div id="chatlog"></div>
+          <div id="outbox"></div>
           <div id="live"></div>
         </div>
         <button id="newer" type="button" hidden>New messages ↓</button>
       </div>
       <div id="requests"></div>
+      <div id="tasks" hidden></div>
       <div id="cerr" hidden></div>
       <div id="composer">
         <div class="cwrap">
@@ -631,6 +674,8 @@
         resetRequests();
         live.state = null;
         renderLive();
+        resetTasks();
+        renderOutbox();
         renderAtts();
         renderSettings(null);
         loadSettings();
@@ -655,51 +700,115 @@
        */
       const imeHandled = (e) => e.isComposing || e.keyCode === 229;
 
-      let sending = false;
+      // Messages typed here that the agent's log does not show yet, per session.
+      // Each is drawn under the log until its own row turns up there.
+      const outbox = new Map();
+      /** Sends go out one at a time, in the order they were typed. */
+      let sendChain = Promise.resolve();
+
+      function renderOutbox() {
+        const box = $("outbox");
+        const bottom = atBottom();
+        box.innerHTML = "";
+        for (const m of outbox.get(current) ?? []) {
+          const el = itemEl({ kind: "user", text: m.text });
+          if (m.lost) el.classList.add("lost");
+          const label = m.lost ? "Not delivered" : m.queued ? "Queued" : "Sending…";
+          el.insertAdjacentHTML("beforeend", `<div class="st">${m.lost ? "" : "<i></i>"}${label}</div>`);
+          box.appendChild(el);
+        }
+        if (bottom) stickToBottom();
+      }
+
+      function dropSent(key, gone) {
+        const left = (outbox.get(key) ?? []).filter((m) => !gone(m));
+        if (left.length) outbox.set(key, left);
+        else outbox.delete(key);
+        if (key === current) renderOutbox();
+      }
+
+      const sameText = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
 
       /**
-       * Hand the text to the session, as if it came from a chat. On failure the
-       * draft stays in the composer and the reason shows briefly above it.
+       * Take out what the log now shows. Told apart from the same words said
+       * before by the log's own times: only rows newer than the log was when the
+       * message was typed count, each for one message.
        */
-      async function send() {
+      function settleOutbox(items) {
+        const waiting = outbox.get(current);
+        if (!waiting) return;
+        const rows = items.filter((it) => it.kind === "user");
+        const found = new Set();
+        for (const m of waiting) {
+          const i = rows.findIndex((it) => sameText(it.text) === sameText(m.text) && (!it.ts || !m.after || it.ts > m.after));
+          if (i < 0) continue;
+          rows.splice(i, 1);
+          found.add(m);
+        }
+        if (found.size) dropSent(current, (m) => found.has(m));
+      }
+
+      /**
+       * Hand the text to the session, as if it came from a chat. It shows at once
+       * as being sent; on failure it goes back to the composer, with the reason
+       * briefly above it.
+       */
+      function send() {
         const typed = $("msg").value;
         const key = current;
         if (atts.some((a) => !a.path)) return; // still uploading
         const sent = atts;
         const images = sent.map((a) => `![](${a.path})`);
         const text = [...images, typed.trim() ? typed : ""].filter(Boolean).join("\n");
-        if (!text.trim() || !key || sending) return;
-        sending = true;
+        if (!text.trim() || !key) return;
+        const m = { text, after: chat.key === key ? chat.newestTs : null, queued: false, lost: false };
+        // One not delivered has been seen by now.
+        outbox.set(key, [...(outbox.get(key) ?? []).filter((x) => !x.lost), m]);
+        drafts.delete(key);
+        $("msg").value = "";
+        sizeComposer();
+        atts = [];
+        renderAtts();
+        hideSendError();
+        if (chat.pending) showNewest(chat.pending);
+        renderOutbox();
+        stickToBottom();
+        sendChain = sendChain.then(() => post(key, m, typed, sent));
+      }
+
+      async function post(key, m, typed, sent) {
+        // Mid-turn it waits for the agent to take it in, which can be a while.
+        const busy = key === current && live.state?.state === "busy";
         try {
           const r = await api("/api/session/send", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ session: key, text }),
+            body: JSON.stringify({ session: key, text: m.text }),
           });
           if (!r.ok) throw new Error((await r.text().catch(() => "")) || `status ${r.status}`);
-          drafts.delete(key);
-          for (const a of sent) URL.revokeObjectURL(a.url);
-          if (atts === sent) {
-            atts = [];
-            renderAtts();
-          } else attsBy.delete(key);
-          // Typing may have gone on while the request was out; keep anything new.
-          if (current === key && $("msg").value === typed) {
-            $("msg").value = "";
-            sizeComposer();
-          }
-          hideSendError();
         } catch (e) {
-          showSendError(`Could not send: ${e.message || e}`);
+          dropSent(key, (x) => x === m);
+          // Back where it was typed, before anything typed since.
+          if (key === current) {
+            $("msg").value = [typed, $("msg").value].filter((t) => t.trim()).join("\n");
+            atts = [...sent, ...atts];
+            sizeComposer();
+            renderAtts();
+            showSendError(`Could not send: ${e.message || e}`);
+          } else {
+            drafts.set(key, [typed, drafts.get(key) ?? ""].filter((t) => t.trim()).join("\n"));
+            if (sent.length) attsBy.set(key, [...sent, ...(attsBy.get(key) ?? [])]);
+          }
           return;
-        } finally {
-          sending = false;
         }
-        if (current !== key) return;
-        stickToBottom();
-        poll();
+        for (const a of sent) URL.revokeObjectURL(a.url);
+        if (busy) {
+          m.queued = true;
+          if (key === current) renderOutbox();
+        }
         // A stopped session is started by the send; let the list catch up.
         if (!sessions.find((s) => s.key === key)?.alive) setTimeout(refresh, 1500);
+        if (key === current) poll();
       }
 
       // ---- Images and settings -------------------------------------------------
@@ -1661,7 +1770,7 @@
       // after the user has moved on to another session or reloaded. `sig` is the
       // newest page as last drawn, `pending` a newer one held back while the user
       // reads further up.
-      const chat = { key: null, before: null, done: false, loading: false, gen: 0, sig: null, pending: null };
+      const chat = { key: null, before: null, done: false, loading: false, gen: 0, sig: null, pending: null, newestTs: null };
 
       const pageSig = (page) => {
         const items = page.items || [];
@@ -1684,7 +1793,7 @@
         const log = $("chatlog");
         if (reset) {
           chat.gen++;
-          Object.assign(chat, { key, before: null, done: false, loading: false, sig: null, pending: null });
+          Object.assign(chat, { key, before: null, done: false, loading: false, sig: null, pending: null, newestTs: null });
           $("newer").hidden = true;
           log.innerHTML = `<div class="more">Loading…</div>`;
         }
@@ -1736,6 +1845,10 @@
         log.insertBefore(frag, log.firstChild);
         chat.before = page.before;
         chat.done = page.done;
+        if (first) {
+          chat.newestTs = page.items.reduce((ts, it) => (it.ts && (!ts || it.ts > ts) ? it.ts : ts), null);
+          settleOutbox(page.items);
+        }
         if (first && !page.items.length && page.done) {
           log.innerHTML = `<div class="more">No conversation yet</div>`;
         } else if (page.done) {
@@ -2049,13 +2162,158 @@
         }, 3000);
       }
 
+      // ---- Background tasks ---------------------------------------------------
+
+      // The open session's, as the server last told them; `skew` is its clock
+      // against ours, for how long each has run.
+      const bg = { tasks: [], partial: false, skew: 0, open: null, output: null, folded: false, all: false, timer: 0 };
+      const TASK_ROWS = 4;
+      const KIND = { command: "Command", agent: "Agent", monitor: "Monitor", workflow: "Workflow", other: "Task" };
+
+      function resetTasks() {
+        Object.assign(bg, { tasks: [], partial: false, open: null, output: null, all: false });
+        renderTasks();
+      }
+
+      function setTasks(ev) {
+        // Monitors last: they often stand for as long as the session does.
+        const rank = (t) => (t.kind === "monitor" ? 1 : 0);
+        bg.tasks = ev.tasks.slice().sort((a, b) => rank(a) - rank(b));
+        bg.partial = !!ev.partial;
+        bg.skew = Date.now() - ev.now;
+        if (bg.open && !bg.tasks.some((t) => t.id === bg.open)) bg.open = bg.output = null;
+        renderTasks();
+        if (bg.open) loadTaskOutput();
+      }
+
+      const span = (ms) => {
+        const s = Math.max(0, Math.floor(ms / 1000));
+        if (s < 60) return `${s}s`;
+        const m = Math.floor(s / 60);
+        if (m < 60) return `${m}m ${s % 60}s`;
+        return m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+      };
+
+      function taskSummary() {
+        const watching = bg.tasks.filter((t) => t.kind === "monitor").length;
+        const working = bg.tasks.length - watching;
+        const count = (n, one) => `${n} ${one}${n > 1 ? "s" : ""}`;
+        const parts = [];
+        if (working) parts.push(`${count(working, "task")} running in the background`);
+        if (watching) parts.push(`${count(watching, "monitor")} watching`);
+        return parts.join(" · ") || "Background tasks unknown";
+      }
+
+      function taskRow(t, now) {
+        const time = t.startedAt ? span(now - t.startedAt) : "";
+        let det = "";
+        if (bg.open === t.id) {
+          const said = t.lastOutputAt ? `${span(now - t.lastOutputAt)} ago` : "unknown";
+          const o = bg.output;
+          const out = o ? `<pre>${o.truncated ? "…\n" : ""}${esc(o.output || "(no output yet)")}</pre>` : t.note ? `<pre>${esc(t.note)}</pre>` : "";
+          const full = t.name.length > 60 ? `<div class="full">${esc(t.name)}</div>` : ""; // cut short in its row
+          det = `<div class="det">${full}Last output: ${said}${out}</div>`;
+        }
+        return (
+          `<div class="tr"><button type="button" data-id="${esc(t.id)}" aria-expanded="${bg.open === t.id}">` +
+          `<span class="mk"><i class="${t.kind === "monitor" ? "watch" : ""}"></i></span><span class="kind">${KIND[t.kind] || KIND.other}</span>` +
+          `<span class="txt"><span class="name">${esc(t.name)}</span><span class="note">${esc(t.note || "")}</span></span>` +
+          `<span class="time">${time}</span></button>${det}</div>`
+        );
+      }
+
+      function renderTasks() {
+        const box = $("tasks");
+        const bottom = atBottom();
+        const show = bg.tasks.length > 0 || bg.partial;
+        clearInterval(bg.timer);
+        if (show) bg.timer = setInterval(drawTasks, 1000);
+        box.hidden = !show;
+        if (show) drawTasks();
+        else box.innerHTML = box._html = "";
+        if (bottom) stickToBottom();
+      }
+
+      function drawTasks() {
+        const box = $("tasks");
+        const now = Date.now() - bg.skew;
+        const rows = bg.all ? bg.tasks : bg.tasks.slice(0, TASK_ROWS);
+        const rest = bg.tasks.length - rows.length;
+        let html = `<div class="tbox"><button type="button" class="th" aria-expanded="${!bg.folded}">${taskSummary()}<span class="chev">${bg.folded ? "▸" : "▾"}</span></button>`;
+        if (!bg.folded) {
+          html += rows.map((t) => taskRow(t, now)).join("");
+          if (rest > 0) html += `<button type="button" class="more">Show ${rest} more</button>`;
+          else if (bg.all && bg.tasks.length > TASK_ROWS) html += `<button type="button" class="more">Show fewer</button>`;
+          if (bg.partial) html += `<div class="unk">Could not check for other tasks still running.</div>`;
+        }
+        html += "</div>";
+        // Not under a pressed pointer or a selection: replacing the row would lose them.
+        const sel = getSelection();
+        if (box._html === html || bg.held || (!sel.isCollapsed && box.contains(sel.anchorNode))) return;
+        // Redrawn while someone reads an output: keep their place in it, or at its end.
+        const pre = box.querySelector(".det pre");
+        const at = pre && pre.scrollHeight - pre.scrollTop - pre.clientHeight > 8 ? pre.scrollTop : null;
+        const focus = document.activeElement?.closest?.("#tasks button")?.dataset.id;
+        box.innerHTML = box._html = html;
+        const next = box.querySelector(".det pre");
+        if (next) next.scrollTop = at ?? next.scrollHeight;
+        if (focus) box.querySelector(`button[data-id="${CSS.escape(focus)}"]`)?.focus();
+      }
+
+      async function loadTaskOutput() {
+        const key = current;
+        const id = bg.open;
+        try {
+          const r = await api(`/api/session/task?${new URLSearchParams({ session: key, id })}`);
+          const out = r.ok ? await r.json() : null;
+          if (key !== current || id !== bg.open) return;
+          // Gone once the task ends: what was read last stays.
+          if (out) bg.output = out;
+          renderTasks();
+        } catch (e) {
+          console.warn("task output:", e);
+        }
+      }
+
+      $("tasks").addEventListener("pointerdown", () => (bg.held = true));
+      for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => setTimeout(() => (bg.held = false)), true);
+      $("tasks").addEventListener("click", (e) => {
+        bg.held = false;
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.classList.contains("th")) bg.folded = !bg.folded;
+        else if (b.classList.contains("more")) bg.all = !bg.all;
+        else {
+          bg.open = bg.open === b.dataset.id ? null : b.dataset.id;
+          bg.output = null;
+          if (bg.open) loadTaskOutput();
+        }
+        renderTasks();
+      });
+
       function onEvent(ev) {
+        if (ev.type === "tasks") {
+          setTasks(ev);
+          return;
+        }
         if (ev.type === "output") {
           poll();
           return;
         }
         if (ev.type === "state") {
           const was = live.state?.state;
+          // The agent went away: what it had not taken in went with it.
+          if (ev.state === "off" && was && was !== "off") {
+            for (const m of outbox.get(current) ?? []) m.lost = true;
+            renderOutbox();
+          }
+          // The turn is over and the log is read: what still waits is a command
+          // the log keeps no row for (/model), not a message on its way.
+          if (ev.state === "idle" && was === "busy") {
+            const key = current;
+            const before = new Set(outbox.get(key) ?? []);
+            if (before.size) setTimeout(() => dropSent(key, (m) => before.has(m) && !m.lost), 3000);
+          }
           // A turn began or ended, a session came up or went: read what
           // changed first, so what the agent took in shows above its Working.
           if (was !== ev.state) {

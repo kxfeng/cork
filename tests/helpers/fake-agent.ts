@@ -1,3 +1,4 @@
+import type { BackgroundTasks, TaskOutput } from "../../src/agent/tasks.js";
 import { claudeHistoryItems } from "../../src/agent/claude-history.js";
 import {
   AgentSession,
@@ -116,6 +117,13 @@ export class FakeSession extends AgentSession {
   }
   currentModel(): string | null {
     return this.model;
+  }
+  background: BackgroundTasks = { tasks: [] };
+  backgroundTasks(): BackgroundTasks {
+    return this.background;
+  }
+  async taskOutput(id: string): Promise<TaskOutput | null> {
+    return id === "t1" ? { output: "line", truncated: false } : null;
   }
   window: number | null = null;
   async contextWindow(): Promise<number | null> {

@@ -3,6 +3,7 @@
  * dialogs and autopilot talk only to this; see docs/AGENT_BACKENDS.md.
  */
 import type { HistoryItem } from "./history.js";
+import type { BackgroundTasks, TaskOutput } from "./tasks.js";
 import { EventEmitter } from "node:events";
 
 /**
@@ -167,6 +168,8 @@ export interface AgentSessionEvents {
   /** A request is no longer pending: answered, withdrawn, or lost. */
   requestResolved: [id: string];
   compacted: [info: { preTokens?: number; postTokens?: number }];
+  /** backgroundTasks() changed. */
+  tasksChanged: [];
   model: [model: string];
   error: [message: string, fatal: boolean];
   exited: [];
@@ -213,6 +216,12 @@ export abstract class AgentSession extends EventEmitter<AgentSessionEvents> {
   abstract transcriptPath(): string | null;
   /** True while a turn runs. */
   abstract busy(): boolean;
+  /** The work running beside the main turn. */
+  abstract backgroundTasks(): BackgroundTasks;
+  /** The end of a task's output, or null when the agent keeps none. */
+  abstract taskOutput(id: string): Promise<TaskOutput | null>;
+  /** Bring up to date what the agent only tells when asked; called while someone looks. */
+  async refreshTasks(): Promise<void> {}
   abstract alive(): boolean;
   abstract close(): Promise<void>;
 }

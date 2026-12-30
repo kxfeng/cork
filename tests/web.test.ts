@@ -229,10 +229,13 @@ describe("web terminal", () => {
       const { EventEmitter } = await import("node:events");
       const log = path.join(dir, "agent-log.jsonl");
       fs.writeFileSync(log, "");
+      let tasks: unknown[] = [];
       const sessions = Object.assign(new EventEmitter(), {
         getSessionByKey: () => undefined,
         liveActivity: () => ({ state: "busy" }),
         transcriptOf: async () => log,
+        backgroundTasks: () => ({ tasks }),
+        refreshTasks: async () => {},
       });
       await startServer({}, sessions);
       expect((await fetch(`${SELF}/api/session/events?session=${KEY}`)).status).toBe(401);
@@ -251,6 +254,10 @@ describe("web terminal", () => {
         return ev;
       };
       expect(await next()).toEqual({ type: "state", state: "busy" });
+      expect(await next()).toEqual({ type: "tasks", tasks: [], now: expect.any(Number) });
+      tasks = [{ id: "t1", kind: "command", name: "build" }];
+      sessions.emit("activity", KEY, "tasks");
+      expect(await next()).toMatchObject({ type: "tasks", tasks: [{ id: "t1" }] });
       sessions.emit("activity", "other-key", "output"); // not this session: nothing
       sessions.emit("activity", KEY, "output");
       expect(await next()).toEqual({ type: "output" });
